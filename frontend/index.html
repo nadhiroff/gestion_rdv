@@ -664,15 +664,18 @@ function esc(v) {
 }
 
 function showToast(type, message) {
-  state.toast = { type, message };
+  state.toast = { type, message, id: (window.__toastSeq = (window.__toastSeq || 0) + 1) };
   renderToast();
   clearTimeout(window.__toastTimer);
   window.__toastTimer = setTimeout(() => { state.toast = null; renderToast(); }, 3200);
 }
 function renderToast() {
   const root = document.getElementById('toast-root');
-  if (!state.toast) { root.innerHTML = ''; return; }
+  if (!state.toast) { root.innerHTML = ''; root.dataset.tid = ''; return; }
   const t = state.toast;
+  // Déjà affichée : on ne la redessine pas (sinon son animation repart à chaque render() = double clignotement)
+  if (root.dataset.tid === String(t.id) && root.firstChild) return;
+  root.dataset.tid = String(t.id);
   // Un appui sur la notification la ferme tout de suite
   root.innerHTML = `<div class="toast-wrap"><div class="toast ${t.type}" role="status" onclick="clearTimeout(window.__toastTimer); state.toast = null; renderToast();">${ic(t.type === 'success' ? 'checkCircle' : 'ban', 19)}<span>${esc(t.message)}</span></div></div>`;
 }
