@@ -307,6 +307,7 @@ const bookingLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 20, message: {
 // ---------- Helpers ----------
 async function getSettings() {
   const [rows] = await pool.query('SELECT * FROM settings WHERE id = 1');
+  if (rows[0]) { setCancelRules(rows[0]); if (/^\d{2}:\d{2}/.test(String(rows[0].heure_ouverture || ''))) DAY_OPEN = String(rows[0].heure_ouverture).slice(0, 5); }
   return rows[0];
 }
 
@@ -508,9 +509,13 @@ async function computeFreeSlots(conn, date, settings, { excludeId = 0, ignoreMax
 }
 
 // ---------- Règles anti-abus et annulation par le client ----------
-const CANCEL_DEADLINE_HOURS = 24; // annulation en ligne possible jusqu'à 24 h avant le rendez-vous
-const MAX_CANCELS = 2;            // au-delà de 2 annulations…
-const CANCEL_WINDOW_DAYS = 30;    // …sur 30 jours, plus de réservation en ligne
+// Règles d'annulation, réglées par l'admin (Réglages généraux) et relues à chaque lecture des réglages
+const CANCEL = { delai: 24, max: 2, jours: 30 }; // annulation jusqu'à « delai » h avant ; « max » annulations sur « jours » jours (0 = sans limite)
+function setCancelRules(s) {
+  if (s.annul_delai_h != null) CANCEL.delai = Number(s.annul_delai_h);
+  if (s.annul_max != null) CANCEL.max = Number(s.annul_max);
+  if (s.annul_jours != null) CANCEL.jours = Number(s.annul_jours);
+}
 const BENIN_OFFSET = '+01:00';    // Bénin : UTC+1 toute l'année (pas d'heure d'été)
 
 // Téléphone comparable : uniquement les 8 derniers chiffres (« +229 01 62… », « 0162… » et « 62… » = même personne)
@@ -521,18 +526,21 @@ function samePerson(row, email, tel) {
   return row.email.toLowerCase() === email.toLowerCase() || (telKey(tel).length === 8 && telKey(row.tel) === telKey(tel));
 }
 // Début du rendez-vous (heure fixée à l'acceptation ; minuit si encore en attente)
+let DAY_OPEN = '08:00'; // début de journée (Réglages des créneaux) : sert d'heure de référence aux demandes sans heure
 function appointmentStart(booking) {
-  const time = booking.heure_debut ? String(booking.heure_debut).slice(0, 5) : '00:00';
+  const time = booking.heure_debut ? String(booking.heure_debut).slice(0, 5) : DAY_OPEN;
   return new Date(`${booking.date}T${time}:00${BENIN_OFFSET}`);
 }
 // Peut-on encore annuler en ligne ? Renvoie { ok } ou { ok:false, raison }
-function cancelCheck(booking) {
+// nAnnul : nombre d'annulations récentes de cette personne (limite réglée par l'admin)
+function cancelCheck(booking, nAnnul = 0) {
   if (booking.status === 'cancelled') return { ok: false, raison: 'deja_annule' };
   if (booking.status === 'rejected') return { ok: false, raison: 'refuse' };
   const start = appointmentStart(booking);
   if (start.getTime() <= Date.now()) return { ok: false, raison: 'passe' };
-  if (start.getTime() - Date.now() < CANCEL_DEADLINE_HOURS * 3600 * 1000) return { ok: false, raison: 'trop_tard' };
-  return { ok: true, limite: new Date(start.getTime() - CANCEL_DEADLINE_HOURS * 3600 * 1000) };
+  if (CANCEL.max > 0 && nAnnul >= CANCEL.max) return { ok: false, raison: 'limite' };
+  if (start.getTime() - Date.now() < CANCEL.delai * 3600 * 1000) return { ok: false, raison: 'trop_tard' };
+  return { ok: true, limite: new Date(start.getTime() - CANCEL.delai * 3600 * 1000) };
 }
 // Adresse publique du site (https://meet.rgzsarl.tech), déduite de la requête (trust proxy activé)
 function publicBaseUrl(req) {
@@ -551,7 +559,7 @@ function cancelBlockHtml(url) {
       <div class="info-box warn">
         <p style="${EM.font};margin:0 0 4px;font-size:15px;line-height:1.5;color:${EM.ink}"><strong style="color:${EM.ink}">Un empêchement ?</strong> Libérez votre place pour quelqu'un d'autre.</p>
         ${emailButton(url, 'Annuler mon rendez-vous', '#C8372B')}
-        <p style="${EM.font};margin:6px 0 0;font-size:13px;line-height:1.5;color:${EM.soft};text-align:center">Annulation en ligne possible jusqu'à ${CANCEL_DEADLINE_HOURS} h avant le rendez-vous.<br>Ce lien est personnel : ne le transférez pas.</p>
+        <p style="${EM.font};margin:6px 0 0;font-size:13px;line-height:1.5;color:${EM.soft};text-align:center">Annulation en ligne possible jusqu'à ${CANCEL.delai} h avant le rendez-vous.<br>Ce lien est personnel : ne le transférez pas.</p>
       </div>`;
 }
 // Bouton vers le site (nouvelle demande)
@@ -695,7 +703,8 @@ async function computeMonth(y, m) {
         surcharge: !!override,
       });
     }
-    return { days, maxParJour: settings.max_par_jour, choixHeure: p.clientHeure, choixResp: p.clientResp };
+    return { days, maxParJour: settings.max_par_jour, choixHeure: p.clientHeure, choixResp: p.clientResp,
+      annul: { delai: Number(settings.annul_delai_h ?? 24), max: Number(settings.annul_max ?? 2), jours: Number(settings.annul_jours ?? 30) } };
   }
 }
 
@@ -779,12 +788,12 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
         // Règle 2 : trop d'annulations récentes -> plus de réservation en ligne
         const [[{ nAnnul }]] = await conn.query(
           `SELECT COUNT(*) nAnnul FROM bookings WHERE ${pw.sql} AND status = 'cancelled' AND cancelled_at >= NOW() - INTERVAL ? DAY`,
-          [...pw.args, CANCEL_WINDOW_DAYS]
+          [...pw.args, CANCEL.jours]
         );
-        if (Number(nAnnul) >= MAX_CANCELS) {
+        if (CANCEL.max > 0 && Number(nAnnul) >= CANCEL.max) {
           return res.status(409).json({
             code: 'TROP_ANNULATIONS',
-            error: `Vous avez annulé ${MAX_CANCELS} rendez-vous ces ${CANCEL_WINDOW_DAYS} derniers jours : la réservation en ligne est suspendue. Contactez-nous pour prendre un nouveau rendez-vous.`,
+            error: `Vous avez annulé ${CANCEL.max} rendez-vous ces ${CANCEL.jours} derniers jours : la réservation en ligne est suspendue. Contactez-nous pour prendre un nouveau rendez-vous.`,
           });
         }
         // Règle 3 : places disponibles ce jour-là
@@ -887,7 +896,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
       email,
       `Demande de rendez-vous reçue - ${quand}`,
       clientHtml,
-      `Bonjour ${bonjour},\n\nVotre demande de rendez-vous pour le ${quand}${respLabel ? ` avec ${respLabel}` : ''} a bien été enregistrée et est en attente de confirmation.\nVous recevrez un email dès qu'elle sera acceptée ou refusée.\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${cancelUrl}\n\nMerci.`
+      `Bonjour ${bonjour},\n\nVotre demande de rendez-vous pour le ${quand}${respLabel ? ` avec ${respLabel}` : ''} a bien été enregistrée et est en attente de confirmation.\nVous recevrez un email dès qu'elle sera acceptée ou refusée.\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL.delai} h avant) : ${cancelUrl}\n\nMerci.`
     ) };
 
     res.status(201).json({
@@ -974,6 +983,7 @@ app.put('/api/admin/settings', asyncHandler(async (req, res) => {
   const v = V.validateSettings(gen ? { ...body, responsable_nom: fullName(gen), responsable_email: gen.email } : body);
   if (!v.ok) return res.status(400).json({ error: v.error });
   const { responsable_nom, responsable_email, max_par_jour, jours_fermes } = v.value;
+  const annulCols = ['annul_max', 'annul_jours', 'annul_delai_h'].filter((k) => k in v.value);
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -1004,11 +1014,12 @@ app.put('/api/admin/settings', asyncHandler(async (req, res) => {
       }
     }
     await conn.query(
-      `UPDATE settings SET responsable_nom=?, responsable_email=?, max_par_jour=?, jours_fermes=?${gen ? ', responsable_id=?' : ''}, version = version + 1 WHERE id=1`,
-      [responsable_nom, responsable_email, max_par_jour, jours_fermes, ...(gen ? [respId] : [])]
+      `UPDATE settings SET responsable_nom=?, responsable_email=?, max_par_jour=?, jours_fermes=?${gen ? ', responsable_id=?' : ''}${annulCols.map((k) => `, ${k}=?`).join('')}, version = version + 1 WHERE id=1`,
+      [responsable_nom, responsable_email, max_par_jour, jours_fermes, ...(gen ? [respId] : []), ...annulCols.map((k) => v.value[k])]
     );
     await conn.commit();
   } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
+  await getSettings(); // règles d'annulation prises en compte tout de suite
   publish('public', 'planning'); publish('admin', 'settings'); publish('admin', 'responsables');
   res.json({ ok: true, ...v.value });
 }));
@@ -1252,7 +1263,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
       <p>Nous vous remercions de votre confiance et nous attendons avec plaisir.</p>
       <p>À très bientôt !</p>
     `);
-    textContent = `Bonjour ${bonjour},\n\nVotre rendez-vous du ${dateLabel}${heureLabel ? ` à ${heureLabel}` : ''}${dureeLabel ? ` (${dureeLabel})` : ''}${responsableNom ? ` avec ${responsableNom}` : ''} est confirmé. À bientôt.${booking.cancel_token ? `\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${publicBaseUrl(req)}/annuler/${booking.cancel_token}` : ''}`;
+    textContent = `Bonjour ${bonjour},\n\nVotre rendez-vous du ${dateLabel}${heureLabel ? ` à ${heureLabel}` : ''}${dureeLabel ? ` (${dureeLabel})` : ''}${responsableNom ? ` avec ${responsableNom}` : ''} est confirmé. À bientôt.${booking.cancel_token ? `\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL.delai} h avant) : ${publicBaseUrl(req)}/annuler/${booking.cancel_token}` : ''}`;
     
     // Envoyer un email à l'administrateur avec les données finales
     const effJour = effectiveForDate(await getSettings(), await getOverrideForDate(booking.date));
@@ -1638,15 +1649,24 @@ const CANCEL_MSG = {
   deja_annule: 'Ce rendez-vous a déjà été annulé.',
   refuse: 'Cette demande a été refusée : il n’y a rien à annuler.',
   passe: 'Ce rendez-vous est déjà passé.',
-  trop_tard: `Il est trop tard pour annuler en ligne (moins de ${CANCEL_DEADLINE_HOURS} h avant le rendez-vous). Contactez-nous directement.`,
 };
+// Messages construits à la demande : ils reprennent les valeurs réglées par l'admin
+Object.defineProperty(CANCEL_MSG, 'trop_tard', { enumerable: true, get: () => `Il est trop tard pour annuler en ligne (moins de ${CANCEL.delai} h avant le rendez-vous). Contactez-nous directement.` });
+Object.defineProperty(CANCEL_MSG, 'limite', { enumerable: true, get: () => `Vous avez déjà annulé ${CANCEL.max} rendez-vous ces ${CANCEL.jours} derniers jours : l’annulation en ligne n’est plus possible. Contactez-nous directement.` });
+// Annulations récentes de la personne (même email OU même téléphone)
+async function recentCancels(b) {
+  if (!(CANCEL.max > 0)) return 0;
+  const pw = personWhere(b.email, b.tel);
+  const [[{ n }]] = await pool.query(`SELECT COUNT(*) n FROM bookings WHERE ${pw.sql} AND status = 'cancelled' AND cancelled_at >= NOW() - INTERVAL ? DAY`, [...pw.args, CANCEL.jours]);
+  return Number(n);
+}
 async function findByToken(token) {
   if (!/^[0-9a-f]{64}$/.test(String(token))) return null; // évite toute requête avec un code mal formé
   const [[b]] = await pool.query('SELECT * FROM bookings WHERE cancel_token = ?', [token]);
   return b || null;
 }
-function publicBooking(b) {
-  const chk = cancelCheck(b);
+function publicBooking(b, nAnnul = 0) {
+  const chk = cancelCheck(b, nAnnul);
   return {
     date: b.date, civilite: b.civilite || null, prenom: b.prenom, nom: b.nom, status: b.status,
     heure: b.status === 'accepted' && b.heure_debut ? String(b.heure_debut).slice(0, 5) : null,
@@ -1659,14 +1679,17 @@ function publicBooking(b) {
 app.get('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, res) => {
   const b = await findByToken(req.params.token);
   if (!b) return res.status(404).json({ error: 'Lien d’annulation invalide ou expiré.' });
-  res.json(publicBooking(b));
+  await getSettings(); // règles d'annulation à jour
+  res.json(publicBooking(b, await recentCancels(b)));
 }));
 
 app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, res) => {
   const b = await findByToken(req.params.token);
   if (!b) return res.status(404).json({ error: 'Lien d’annulation invalide ou expiré.' });
-  const chk = cancelCheck(b);
-  if (!chk.ok) return res.status(409).json({ error: CANCEL_MSG[chk.raison], ...publicBooking(b) });
+  await getSettings(); // règles d'annulation à jour
+  const nAnnul = await recentCancels(b);
+  const chk = cancelCheck(b, nAnnul);
+  if (!chk.ok) return res.status(409).json({ error: CANCEL_MSG[chk.raison], ...publicBooking(b, nAnnul) });
 
   // La condition sur le statut évite une double annulation (deux clics simultanés)
   const [upd] = await pool.query(

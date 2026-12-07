@@ -345,6 +345,13 @@
   .day-status.full { background: var(--danger-soft); color: var(--danger); }
   .day-status.closed, .day-status.passee { background: var(--closed-soft); color: #6B7385; }
   .exc-list { display: grid; gap: 8px; }
+  /* Pagination des listes longues */
+  .pager { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .pager button { border: 1.5px solid var(--line); background: #fff; color: var(--ink); border-radius: 9px; padding: 7px 14px; font: inherit; font-size: .84rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+  .pager button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .pager button:disabled { opacity: .4; cursor: not-allowed; }
+  .pager .pg-info { font-size: .82rem; color: var(--ink-soft); }
+  .pager .pg-info b { color: var(--ink); }
   .exc-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius-sm); }
   .recap .exc-row { margin-top: 8px; }
   .exc-row.past { opacity: .6; }
@@ -420,7 +427,8 @@
   .footer-section p { font-size: 0.85rem; color: var(--ink-soft); margin: 6px 0 0 0; line-height: 1.5; }
   .footer-link { color: var(--accent); text-decoration: none; font-weight: 600; transition: all 0.3s; }
   .footer-link:hover { color: #dc2626; animation: socialPulse 0.6s ease-in-out; }
-  .cancel-card { max-width: 520px; margin: 10px auto 0; text-align: center; padding: 30px 26px; }
+  .cancel-card { max-width: 520px; margin: 10px auto 0; text-align: center; padding: 30px 26px; scroll-margin-top: 80px; }
+  @media (max-width: 600px) { .cancel-card { margin-top: 6px; padding: 26px 18px; } }
   .cancel-card h3 { margin: 6px 0 8px; font-size: 1.3rem; justify-content: center; text-align: center; }
   .cancel-recap b { text-align: right; }
   .cancel-card .sub { line-height: 1.6; margin-bottom: 16px; }
@@ -497,9 +505,15 @@
   .resp-row.off { opacity: .6; }
   /* Choix Monsieur / Madame (formule de politesse des emails) */
   .civ-tag { color: var(--ink-soft); font-weight: 600; }
-  .icon-btn.star.on { color: #E0A100; }
-  .icon-btn.star.on svg { fill: #F5C542; }
-  .icon-btn.star:not(.on):hover { color: #E0A100; background: #FFF6DB; }
+  .icon-btn.star { color: #D99A00; }
+  .icon-btn.star svg { stroke-width: 2; }
+  .icon-btn.star.on { color: #C98A00; background: #FFF3D1; cursor: default; }
+  .icon-btn.star:disabled { cursor: not-allowed; }
+  .icon-btn.star.on:disabled { cursor: default; }
+  .icon-btn.star.on svg { fill: #F5B800; }
+  .icon-btn.star:not(.on):not(:disabled):hover { color: #B57A00; background: #FFF3D1; }
+  .icon-btn.star:not(.on):not(:disabled):hover svg { fill: #FBDD7E; }
+  .icon-btn.star:disabled:not(.on) { color: #D99A00; opacity: .45; }
   .resp-default { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; background: #FFF3D1; color: #9A6A00; font-size: .7rem; font-weight: 700; vertical-align: middle; }
   .civ-missing { color: var(--warning); font-style: normal; font-weight: 600; }
   .civ-pick { display: inline-flex; gap: 6px; flex-wrap: wrap; }
@@ -510,7 +524,7 @@
   .civ-pick button.on::before { background: var(--accent); box-shadow: inset 0 0 0 2px #fff; }
   .civ-pick.need button { border-color: #F1C6C1; }
   .resp-row.editing .civ-pick { flex: 1 1 100%; }
-  .icon-btn:disabled { opacity: .35; cursor: not-allowed; background: transparent !important; color: var(--ink-soft) !important; }
+  .icon-btn:disabled:not(.star) { opacity: .35; cursor: not-allowed; background: transparent !important; color: var(--ink-soft) !important; }
   /* Aujourd'hui, plus aucun horaire possible : ni « complet » ni « fermé », simplement terminé */
   .cal-cell.termine { background: var(--warning-soft); border-color: #F3DDB0; color: #9A6A12; }
   .badge.done { color: var(--warning); }
@@ -1293,9 +1307,9 @@ async function saveSettings() {
   state.settingsSaving = true; renderKeepingEdits();
   try {
     await api('/admin/settings', { method: 'PUT', body: JSON.stringify(state.adminSettings) });
-    const fresh = await api('/admin/settings');
+    // Rechargements en parallèle (un seul aller-retour réseau au lieu de plusieurs)
+    const [fresh] = await Promise.all([api('/admin/settings'), reloadResponsables().catch(() => {})]);
     state.adminSettings = fresh; lastServer.settings = JSON.stringify(fresh); // nouvelle référence « enregistrée »
-    await reloadResponsables().catch(() => {}); // la fiche du responsable par défaut a pu changer
     showToast('success', 'Paramètres enregistrés avec succès.');
     loadMonth();
     api('/admin/stats').then(st => { state.stats = st; renderKeepingEdits(); }).catch(() => {});
@@ -1661,7 +1675,7 @@ function renderBookingModal() {
             <div class="email-status-row">
               <span class="email-status-chip ${c.emailClientEnvoye ? 'ok' : 'warn'}">${ic(c.emailClientEnvoye ? 'checkCircle' : 'ban', 13)} ${c.emailClientEnvoye ? 'Un email de confirmation vous est envoyé' : 'Email non envoyé (adresse manquante)'}</span>
             </div>` : ''}
-            <div class="confirm-note">${ic('info',16)}<span>Le responsable va <strong>accepter</strong> ou <strong>refuser</strong> votre demande — vous recevrez un email dans les deux cas, à l'adresse indiquée ci-dessus. Un empêchement ? L'email contient un lien pour <strong>annuler en ligne</strong> (jusqu'à 24 h avant).</span></div>
+            <div class="confirm-note">${ic('info',16)}<span>Le responsable va <strong>accepter</strong> ou <strong>refuser</strong> votre demande — vous recevrez un email dans les deux cas, à l'adresse indiquée ci-dessus. Un empêchement ? L'email contient un lien pour <strong>annuler en ligne</strong> (jusqu'à ${annulRules().delai} h avant).</span></div>
             <button class="btn btn-primary btn-block" onclick="closeBookingModal()">${ic('check',16)} Fermer</button>
           </div>
         </div>
@@ -1762,12 +1776,13 @@ function renderAdmin() {
           <button class="btn btn-secondary btn-sm" onclick="clearFilters()">${ic('list',15)} Voir tout</button>
         </div>
         <div id="slot-form-container"></div>
-        ${state.bookings.length === 0 ? `<div class="empty-state">${ic('users',26)}<span>Aucun rendez-vous pour ces critères.</span></div>` : `
+        ${(() => { const sig = JSON.stringify(state.filters); if (state.rdvPagerSig !== sig) { state.rdvPagerSig = sig; (state.pages = state.pages || {}).rdv = 1; } return ''; })()}
+        ${state.bookings.length === 0 ? `<div class="empty-state">${ic('users',26)}<span>Aucun rendez-vous pour ces critères.</span></div>` : (() => { const pg = pageSlice('rdv', state.bookings, state.highlightBookingId ? state.bookings.findIndex(b => b.id === state.highlightBookingId) : -1); return `
         <div class="table-wrap">
           <table class="ledger">
             <thead><tr><th>Date</th><th>Créneau</th><th>Client</th><th>Téléphone</th><th>Email</th><th>Statut</th><th>Actions</th></tr></thead>
             <tbody>
-              ${state.bookings.map(b => `
+              ${pg.items.map(b => `
                 <tr id="bk-${b.id}" class="${state.highlightBookingId === b.id ? 'row-focus' : ''}">
                   <td>${fmtDateShort(b.date)}</td>
                   <td>${slotLabel(b)}</td>
@@ -1790,7 +1805,7 @@ function renderAdmin() {
                 </tr>`).join('')}
             </tbody>
           </table>
-        </div>`}
+        </div>${pg.html}`; })()}
       </div>`;
 
   /* ---------- Rubrique : Réglages généraux ---------- */
@@ -1840,6 +1855,17 @@ function renderAdmin() {
           <div class="recap-row"><span>Jours ouverts</span><b>${openDays.length ? openDays.join(', ') : 'Aucun'}</b></div>
           <div class="recap-row"><span>Capacité par semaine</span><b>${openDays.length * (Number(s.max_par_jour) || 0)} rendez-vous</b></div>
           <div class="recap-row"><span>Notifications envoyées à</span><b>${s.responsable_email ? esc(s.responsable_email) : '<span style="color:var(--danger)">aucun email !</span>'}</b></div>
+        </div>
+        <div class="recap" id="annul-box">
+          <div class="recap-title">Annulation par les clients</div>
+          <p class="hint" style="margin:0 0 10px">${ic('info', 14)}<span>Le client annule en ligne avec le lien reçu par email. Vous fixez jusqu'à quand, et combien de fois.</span></p>
+          <div class="row2">
+            <div class="field" style="margin-bottom:8px"><label for="a-delai">Annulation possible jusqu'à (heures avant)</label><input id="a-delai" type="number" min="0" max="168" value="${s.annul_delai_h ?? 24}" oninput="updateFormButtons()" /></div>
+            <div class="field" style="margin-bottom:8px"><label for="a-max">Annulations autorisées (0 = illimité)</label><input id="a-max" type="number" min="0" max="50" value="${s.annul_max ?? 2}" oninput="updateFormButtons()" /></div>
+          </div>
+          <div class="field" style="margin-bottom:8px"><label for="a-jours">… sur une période de (jours)</label><input id="a-jours" type="number" min="1" max="365" value="${s.annul_jours ?? 30}" oninput="updateFormButtons()" /></div>
+          <p class="hint" id="annul-recap" style="margin:0 0 10px">${annulRecap(s.annul_delai_h ?? 24, s.annul_max ?? 2, s.annul_jours ?? 30)}</p>
+          <button class="btn btn-secondary btn-sm btn-save-settings" data-part="annul" onclick="saveAnnulRules()" disabled>${ic('check', 15)} Enregistrer</button>
         </div>
         <div class="recap">
           <div class="recap-title">Code d'accès admin</div>
@@ -1894,8 +1920,17 @@ function renderAdmin() {
           <div class="field"><label>Date de fin (optionnel)</label><input id="o-fin" type="date" value="${state.newOverride.date_fin}" /></div>
         </div>
         <div class="field"><label>Max rendez-vous / jour (vide = ${s.max_par_jour}, la valeur générale)</label><input id="o-max" type="number" min="0" value="${state.newOverride.max_par_jour}" placeholder="Ex: 5" /></div>
+        ${(() => {
+            const o = state.newOverride, full = r => [r.prenom, r.nom].filter(Boolean).join(' ');
+            const cur = (state.responsables || []).find(r => (o.responsable_email && (r.email || '').toLowerCase() === String(o.responsable_email).toLowerCase()) || (!o.responsable_email && o.responsable_nom && full(r) === o.responsable_nom));
+            return `<div class="field"><label for="o-pick">Choisir parmi vos responsables</label>
+            <select id="o-pick" onchange="pickOverrideResp(this.value)">
+              <option value="">— Aucun (le responsable habituel) / saisie libre —</option>
+              ${(state.responsables || []).filter(r => r.actif || (cur && r.id === cur.id)).map(r => `<option value="${r.id}" ${cur && cur.id === r.id ? 'selected' : ''}>${esc(r.label || full(r))}${r.email ? ' — ' + esc(r.email) : ''}</option>`).join('')}
+            </select></div>`;
+          })()}
         <div class="row2">
-          <div class="field"><label>Responsable dédié (optionnel)</label><input id="o-nom" value="${esc(state.newOverride.responsable_nom)}" placeholder="Ex: Mme Koné" /></div>
+          <div class="field"><label>Responsable dédié (optionnel)</label><input id="o-nom" value="${esc(state.newOverride.responsable_nom)}" placeholder="Ex : Aminata Koné" /></div>
           <div class="field"><label>Son email (optionnel)</label><input id="o-email" type="email" value="${esc(state.newOverride.responsable_email)}" placeholder="autre@entreprise.fr" /></div>
         </div>
         <div class="field"><label>Motif (optionnel)</label><input id="o-motif" value="${esc(state.newOverride.motif)}" placeholder="Ex: forte affluence, remplaçant..." /></div>
@@ -2022,8 +2057,9 @@ function renderExceptionsList() {
         ${past.length ? `<button class="btn btn-ghost btn-sm" onclick="togglePastExceptions()">${ic('eye',15)} ${state.showPastExceptions ? 'Masquer' : 'Afficher'} les passées (${past.length})</button>` : ''}
       </div>
       <div class="exc-list">
-        ${shown.length ? shown.map(x => exceptionRow(x)).join('') : `<div class="empty-state" style="padding:18px">${ic('calendar',22)}<span>Aucune exception ${past.length ? 'en cours ou à venir' : 'pour le moment'} — le réglage général s'applique à tous les jours.</span></div>`}
+        ${shown.length ? (() => { const pg = pageSlice('exc', shown); state._excPager = pg.html; return pg.items.map(x => exceptionRow(x)).join(''); })() : `<div class="empty-state" style="padding:18px">${ic('calendar',22)}<span>Aucune exception ${past.length ? 'en cours ou à venir' : 'pour le moment'} — le réglage général s'applique à tous les jours.</span></div>`}
       </div>
+      ${shown.length ? state._excPager || '' : ''}
     </div>`;
 }
 function renderUpcoming() {
@@ -2221,18 +2257,21 @@ function attachFormListeners() {
   document.addEventListener('keydown', escHandler);
 }
 /* ===================== Page « Annuler mon rendez-vous » (lien reçu par email) ===================== */
+if ('scrollRestoration' in history && cancelTokenFromUrl()) history.scrollRestoration = 'manual';
 async function loadCancel() {
   try {
     state.cancel.data = await api(`/public/cancel/${state.cancel.token}`);
   } catch (e) { state.cancel.error = e.message; }
   state.cancel.loading = false;
   render();
+  window.scrollTo(0, 0); // iPhone / navigateur de Gmail : la page s'ouvrait déjà défilée, la carte passait sous la barre
 }
 async function confirmCancel() {
   state.cancel.submitting = true; render();
   try {
     state.cancel.data = await api(`/public/cancel/${state.cancel.token}`, { method: 'POST', body: '{}' });
     state.cancel.done = true;
+    setTimeout(() => window.scrollTo(0, 0), 0);
   } catch (e) {
     showToast('error', e.message);
     try { state.cancel.data = await api(`/public/cancel/${state.cancel.token}`); } catch (_) {}
@@ -2320,9 +2359,9 @@ const LEGAL = {
       <h4>3. Exactitude des informations</h4>
       <p>Merci d'indiquer des coordonnées exactes : elles sont indispensables pour vous confirmer le rendez-vous. Une demande avec des coordonnées erronées peut être refusée.</p>
       <h4>4. Annulation ou modification</h4>
-      <p>Chaque email de demande et de confirmation contient un lien personnel <strong>« Annuler mon rendez-vous »</strong>. L'annulation en ligne est possible jusqu'à <strong>24 h avant</strong> le rendez-vous (pour une demande encore en attente : jusqu'à la veille, minuit). La place est aussitôt libérée pour une autre personne.</p>
+      <p>Chaque email de demande et de confirmation contient un lien personnel <strong>« Annuler mon rendez-vous »</strong>. L'annulation en ligne est possible jusqu'à <strong>${annulRules().delai} h avant</strong> le rendez-vous (pour une demande encore en attente, l'heure de référence est l'ouverture de la journée). La place est aussitôt libérée pour une autre personne.</p>
       <p>Passé ce délai, ou pour déplacer un rendez-vous, contactez-nous à <a href="mailto:rgz@rgz.bj">rgz@rgz.bj</a> ou au <a href="tel:+2290162000062">+229 01 62 00 00 62</a>.</p>
-      <p>Après <strong>2 annulations en 30 jours</strong>, la réservation en ligne est suspendue : il faut alors nous contacter pour prendre rendez-vous.</p>
+      ${annulRules().max > 0 ? `<p>Après <strong>${annulRules().max} annulation${annulRules().max > 1 ? 's' : ''} en ${annulRules().jours} jours</strong>, la réservation et l'annulation en ligne sont suspendues : il faut alors nous contacter.</p>` : ''}
       <h4>5. Usage du service</h4>
       <p>Le service doit être utilisé de bonne foi. Les demandes abusives ou répétées sans motif peuvent être refusées.</p>
       <h4>6. Disponibilité</h4>
@@ -2458,11 +2497,11 @@ function renderResponsablesPanel() {
   const row = r => state.editResp === r.id ? `
         <div class="resp-row editing">
           ${civPicker('edit', state.editRespCiv, 'Civilité du responsable')}
-          <input id="re-prenom" value="${esc(r.prenom || '')}" aria-label="Prénom" placeholder="Prénom">
-          <input id="re-nom" value="${esc(r.nom)}" aria-label="Nom" placeholder="Nom">
-          <input id="re-email" type="email" value="${esc(r.email || '')}" aria-label="Email" placeholder="email@exemple.com">
+          <input id="re-prenom" value="${esc(r.prenom || '')}" aria-label="Prénom" placeholder="Prénom" oninput="updateFormButtons()">
+          <input id="re-nom" value="${esc(r.nom)}" aria-label="Nom" placeholder="Nom" oninput="updateFormButtons()">
+          <input id="re-email" type="email" value="${esc(r.email || '')}" aria-label="Email" placeholder="email@exemple.com" oninput="updateFormButtons()">
           <div class="block-actions">
-            <button class="btn btn-primary btn-sm" onclick="saveResp(${r.id})">${ic('check', 14)} Enregistrer</button>
+            <button id="btn-resp-save" class="btn btn-primary btn-sm" onclick="saveResp(${r.id})" disabled>${ic('check', 14)} Enregistrer</button>
             <button class="btn btn-ghost btn-sm" onclick="state.editResp=null;render()">Annuler</button>
           </div>
         </div>` : `
@@ -2485,7 +2524,11 @@ function renderResponsablesPanel() {
       <div class="panel">
         <h3>${ic('users', 18)} Responsables</h3>
         <div class="sub">Chaque responsable actif a son propre planning : à la même heure, plusieurs clients peuvent être reçus s'il y a plusieurs responsables libres. L'étoile ${ic('star', 13)} désigne le <b>responsable par défaut</b> (le même que dans <a href="#" onclick="setAdminSection('reglages');return false">Réglages</a>).</div>
-        <div class="exc-list">${list.length ? list.map(row).join('') : `<div class="empty-state" style="padding:14px">${ic('users', 22)}<span>Aucun responsable.</span></div>`}</div>
+        ${(() => {
+          if (!list.length) return `<div class="exc-list"><div class="empty-state" style="padding:14px">${ic('users', 22)}<span>Aucun responsable.</span></div></div>`;
+          const pg = pageSlice('resp', list, state.editResp != null ? list.findIndex(r => r.id === state.editResp) : -1);
+          return `<div class="exc-list">${pg.items.map(row).join('')}</div>${pg.html}`;
+        })()}
         <div class="recap">
           <div class="recap-title">Ajouter un responsable</div>
           <div class="field" style="margin-bottom:8px"><label>Civilité</label>${civPicker('new', state.newRespCiv, 'Civilité du nouveau responsable')}</div>
@@ -2512,7 +2555,7 @@ async function setDefaultResp(id) {
     onConfirm: async () => {
       try {
         const res = await api(`/admin/responsables/${id}/default`, { method: 'POST' });
-        await reloadResponsables(); await reloadSettingsQuietly();
+        await Promise.all([reloadResponsables(), reloadSettingsQuietly()]);
         showToast('success', res.warning || `${r.label || r.nom} est maintenant le responsable par défaut.`);
       } catch (e) { showToast('error', e.message); }
       render();
@@ -2532,7 +2575,7 @@ async function saveResp(id) {
   try {
     if (!valOf('re-prenom').trim() || !valOf('re-nom').trim()) { showToast('error', 'Indiquez le prénom et le nom.'); return; }
     await api(`/admin/responsables/${id}`, { method: 'PUT', body: JSON.stringify({ civilite: state.editRespCiv, prenom: valOf('re-prenom').trim(), nom: valOf('re-nom').trim(), email: valOf('re-email').trim(), actif: r.actif, version: r.version }) });
-    state.editResp = null; await reloadResponsables(); if (r.general) await reloadSettingsQuietly(); showToast('success', r.general ? 'Responsable par défaut modifié (Réglages mis à jour).' : 'Responsable modifié.'); render();
+    state.editResp = null; await Promise.all([reloadResponsables(), r.general ? reloadSettingsQuietly() : null]); showToast('success', r.general ? 'Responsable par défaut modifié (Réglages mis à jour).' : 'Responsable modifié.'); render();
   } catch (e) { showToast('error', e.message); if (e.code === 'VERSION') { state.editResp = null; await reloadResponsables(); render(); } }
 }
 async function toggleResp(id) {
@@ -2607,7 +2650,7 @@ let socket = null, socketOk = false;
 function startRealtime() {
   const base = API.replace(/\/api$/, '');
   const s = document.createElement('script');
-  s.src = (base || '') + '/socket.io/socket.io.js';
+  s.src = (base || '') + '/socket.io/socket.io.min.js'; // version compacte (≈ 47 Ko au lieu de 153 Ko)
   s.onload = () => {
     socket = window.io(base || undefined, { path: '/socket.io', withCredentials: true, transports: ['websocket', 'polling'] });
     socket.on('connect', () => { socketOk = true; pollAdmin(); pollClient(); if (state.showBookingModal) loadDaySlots(); }); // resynchronisation après coupure
@@ -2639,6 +2682,62 @@ const valOf = id => (document.getElementById(id)?.value ?? '');
 const normJours = v => String(v || '').split(',').filter(Boolean).map(Number).sort((a, b) => a - b).join(',');
 function savedSettings() { try { return JSON.parse(lastServer.settings || 'null'); } catch (e) { return null; } }
 // Valeurs du formulaire « Responsable & capacité » (null si invalide)
+// Règles d'annulation (Réglages)
+function annulRecap(delai, max, jours) {
+  return `${ic('check', 14)}<span>Annulation en ligne jusqu'à <b>${delai} h</b> avant le rendez-vous. `
+    + (Number(max) > 0 ? `Après <b>${max}</b> annulation${max > 1 ? 's' : ''} en <b>${jours} jours</b>, le client ne peut plus réserver ni annuler en ligne : il doit vous contacter.` : `<b>Aucune limite</b> du nombre d'annulations.`) + '</span>';
+}
+function readAnnulForm() {
+  if (!document.getElementById('a-max')) return null;
+  const n = id => valOf(id).trim();
+  const v = { annul_delai_h: Number(n('a-delai')), annul_max: Number(n('a-max')), annul_jours: Number(n('a-jours')) };
+  const okInt = (x, lo, hi) => /^\d+$/.test(String(x)) && x >= lo && x <= hi;
+  if (!okInt(v.annul_delai_h, 0, 168) || !okInt(v.annul_max, 0, 50) || !okInt(v.annul_jours, 1, 365)) return null;
+  return v;
+}
+function annulDirty() {
+  const sv = savedSettings(), f = readAnnulForm(); if (!sv || !document.getElementById('a-max')) return false;
+  return valOf('a-delai').trim() !== String(sv.annul_delai_h ?? 24) || valOf('a-max').trim() !== String(sv.annul_max ?? 2) || valOf('a-jours').trim() !== String(sv.annul_jours ?? 30);
+}
+function saveAnnulRules() {
+  const f = readAnnulForm();
+  if (!f) { showToast('error', 'Délai entre 0 et 168 h, annulations entre 0 et 50, période entre 1 et 365 jours.'); return; }
+  delete state.adminSettings.general; // le bloc « responsable » n'est pas concerné
+  Object.assign(state.adminSettings, f);
+  saveSettings();
+}
+// Règles d'annulation affichées aux visiteurs (réglées par l'admin, envoyées avec le calendrier)
+function annulRules() { return (typeof state !== 'undefined' && state.monthData && state.monthData.annul) || { delai: 24, max: 2, jours: 30 }; }
+// Règle spéciale : choisir un responsable existant remplit son nom et son email
+function pickOverrideResp(val) {
+  const r = (state.responsables || []).find(x => String(x.id) === String(val));
+  const set = (id, v) => { const el = document.getElementById(id); if (el) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } };
+  set('o-nom', r ? [r.prenom, r.nom].filter(Boolean).join(' ') : '');
+  set('o-email', r ? (r.email || '') : '');
+  updateFormButtons();
+}
+// ---- Pagination : une page à la fois, boutons « Précédent / Suivant » ----
+const PER_PAGE = { rdv: 10, resp: 5, exc: 6 };
+function pageSlice(key, list, focusIndex = -1) {
+  const per = PER_PAGE[key] || 10, pages = Math.max(1, Math.ceil(list.length / per));
+  if (!state.pages) state.pages = {};
+  let p = state.pages[key] || 1;
+  if (focusIndex >= 0) p = Math.floor(focusIndex / per) + 1; // élément à montrer (ex. lien d'un email)
+  p = Math.min(Math.max(1, p), pages); state.pages[key] = p;
+  const from = (p - 1) * per;
+  const html = pages <= 1 ? '' : `<div class="pager" role="navigation" aria-label="Pages">
+      <button type="button" onclick="goPage('${key}', ${p - 1})" ${p === 1 ? 'disabled' : ''} aria-label="Page précédente">‹ Précédent</button>
+      <span class="pg-info">Page <b>${p}</b> / ${pages} · ${from + 1}–${Math.min(from + per, list.length)} sur ${list.length}</span>
+      <button type="button" onclick="goPage('${key}', ${p + 1})" ${p === pages ? 'disabled' : ''} aria-label="Page suivante">Suivant ›</button>
+    </div>`;
+  return { items: list.slice(from, from + per), html };
+}
+function goPage(key, p) {
+  if (!state.pages) state.pages = {};
+  state.pages[key] = p;
+  if (key === 'rdv') state.highlightBookingId = null; // on ne force plus la page de la ligne mise en évidence
+  renderKeepingEdits();
+}
 function genOf(st) { return (st && st.general) || { id: null, civilite: '', prenom: '', nom: '', email: '' }; }
 function readSettingsForm() {
   if (!document.getElementById('s-nom')) return null;
@@ -2702,6 +2801,19 @@ function updateFormButtons() {
   const formOk = !document.getElementById('s-nom') || !respDirty() || !!readSettingsForm();
   setBtn(document.querySelector('.btn-save-settings[data-part="resp"]'), !state.settingsSaving && respDirty() && formOk);
   setBtn(document.querySelector('.btn-save-settings[data-part="jours"]'), !state.settingsSaving && joursDirty() && formOk);
+  // Modification d'un responsable : « Enregistrer » actif seulement si quelque chose a changé (et reste valide)
+  if (document.getElementById('btn-resp-save')) {
+    const r = (state.responsables || []).find(x => x.id === state.editResp);
+    const p = valOf('re-prenom').trim(), n = valOf('re-nom').trim(), e = valOf('re-email').trim().toLowerCase();
+    const changed = r && (p !== (r.prenom || '') || n !== (r.nom || '') || e !== (r.email || '').toLowerCase() || (state.editRespCiv || '') !== (r.civilite || ''));
+    setBtn(document.getElementById('btn-resp-save'), !!changed && !!p && !!n && !!state.editRespCiv && (!e || EMAIL_OK(e)));
+  }
+  if (document.getElementById('a-max')) {
+    const af = readAnnulForm();
+    setBtn(document.querySelector('.btn-save-settings[data-part="annul"]'), !state.settingsSaving && annulDirty() && !!af);
+    const rc = document.getElementById('annul-recap');
+    if (rc) rc.innerHTML = af ? annulRecap(af.annul_delai_h, af.annul_max, af.annul_jours) : `<span style="color:var(--danger)">Délai 0 à 168 h, annulations 0 à 50, période 1 à 365 jours.</span>`;
+  }
   setBtn(document.getElementById('btn-block'), !state.blockSaving && blockProblem() === '');
   setBtn(document.getElementById('btn-override'), !state.overrideSaving && overrideProblem() === '');
   setBtn(document.getElementById('btn-resp-add'), !!state.newRespCiv && !!valOf('rn-nom').trim() && !!valOf('rn-prenom').trim() && (!valOf('rn-email').trim() || EMAIL_OK(valOf('rn-email').trim())));
@@ -2725,7 +2837,7 @@ function togglePw(id, btn) {
 // Modifications non enregistrées : avertissement avant de quitter la page ou de changer de rubrique
 function hasUnsavedChanges() {
   if (state.view !== 'admin' || !state.adminToken) return false;
-  if (respDirty() || joursDirty() || slotDirty()) return true;
+  if (respDirty() || joursDirty() || slotDirty() || annulDirty()) return true;
   return ['c-current', 'c-new', 'c-confirm', 'b-debut', 'b-fin', 'b-motif', 'o-debut', 'o-fin', 'o-max', 'o-nom', 'o-email', 'o-motif']
     .some(id => { const el = document.getElementById(id); return el && el.value !== el.defaultValue; });
 }

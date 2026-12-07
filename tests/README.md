@@ -11,6 +11,7 @@ Les données de test portent des noms reconnaissables (`TESTREG`, `__VAL__`…) 
 | `idle.test.js` | Déconnexion admin après 30 min d’inactivité (les actualisations automatiques ne prolongent pas la session) | `ADMIN_CODE_TEST=xxxx node tests/idle.test.js` |
 | `civilite.test.js` | Civilité M./Mme (client, responsables, emails), responsable général non supprimable, jour « Terminé », réglages de créneaux indépendants | `ADMIN_CODE_TEST=xxxx MAILS=mails.json node tests/civilite.test.js` |
 | `responsable-defaut.test.js` | Responsable par défaut : prénom et nom séparés, étoile, synchronisation Réglages ↔ liste, désactivation et suppression bloquées | `ADMIN_CODE_TEST=xxxx node tests/responsable-defaut.test.js` |
+| `annulation.test.js` | Annulation : délai (25 h / 23 h / passé / demande sans heure), limite (motif distinct), règles réglées par l’admin, 0 = illimité | `ADMIN_CODE_TEST=xxxx node tests/annulation.test.js` |
 | `admin-ui.inject.js` | Interface admin : boutons désactivés, œil des codes, anti double clic, avertissement de sortie | script injecté dans la page admin connectée (Chromium headless) |
 
 - `ADMIN_CODE_TEST` : **obligatoire**, code admin de la base locale. Ne jamais l'écrire dans un fichier du dépôt.

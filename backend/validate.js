@@ -33,7 +33,17 @@ function validateSettings(body) {
   if (!jours.every((j) => /^[0-6]$/.test(j))) return fail('Jours fermés invalides.');
   const uniques = [...new Set(jours.map(Number))].sort((a, b) => a - b);
   if (uniques.length === 7) return fail('Impossible de fermer les 7 jours de la semaine.');
-  return { ok: true, value: { responsable_nom: nom, responsable_email: email, max_par_jour: max, jours_fermes: uniques.join(',') } };
+  // Règles d'annulation (facultatives : absentes = inchangées)
+  const annul = {};
+  for (const [k, lo, hi, lab] of [['annul_max', 0, 50, 'Le nombre d’annulations autorisées doit être entre 0 et 50.'],
+    ['annul_jours', 1, 365, 'La période des annulations doit être entre 1 et 365 jours.'],
+    ['annul_delai_h', 0, 168, 'Le délai d’annulation doit être entre 0 et 168 heures (7 jours).']]) {
+    if (body[k] === undefined || body[k] === null || body[k] === '') continue;
+    const n = Number(body[k]);
+    if (!Number.isInteger(n) || n < lo || n > hi) return fail(lab);
+    annul[k] = n;
+  }
+  return { ok: true, value: { responsable_nom: nom, responsable_email: email, max_par_jour: max, jours_fermes: uniques.join(','), ...annul } };
 }
 
 function validatePeriod(body) {

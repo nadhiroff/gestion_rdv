@@ -86,13 +86,19 @@ Le message affiché au visiteur lui indique la date de sa demande en cours.
   **« Annuler mon rendez-vous »**, avec un lien personnel et secret, impossible à deviner.
 - Ce lien ouvre une page qui affiche le rendez-vous. L'annulation ne se fait qu'après un clic sur
   **« Confirmer l'annulation »** : ouvrir le lien seul n'annule rien.
-- **Délai** : annulation en ligne possible jusqu'à **24 h avant** le rendez-vous. Pour une demande
-  encore en attente (sans heure fixée), c'est jusqu'à **la veille à minuit**. Passé ce délai, la
-  page invite le visiteur à contacter l'entreprise par email ou par téléphone.
+- **Règles réglables par l'admin** (*Réglages généraux › Annulation par les clients*) : délai
+  (par défaut **24 h avant**), nombre d'annulations autorisées (par défaut **2**, 0 = illimité) et
+  période (par défaut **30 jours**). Les emails et les pages publiques reprennent ces valeurs.
+- **Délai** : annulation en ligne possible jusqu'à **X h avant** le rendez-vous. Pour une demande
+  encore en attente (sans heure fixée), l'heure de référence est le **début de journée** des
+  réglages de créneaux (8 h par défaut). Passé ce délai, la page invite le visiteur à contacter
+  l'entreprise par email ou par téléphone (« moins de X h avant le rendez-vous »).
 - L'annulation est **définitive**. La place est **libérée immédiatement** pour quelqu'un d'autre.
-- **Limite** : après **2 annulations en 30 jours**, la réservation en ligne est **suspendue** pour
-  cette personne (même email ou même téléphone). Elle doit alors contacter l'entreprise. La
-  suspension se lève d'elle-même quand ses annulations ont plus de 30 jours.
+- **Limite** : deux annulations successives sont possibles. Après **2 annulations en 30 jours**
+  (valeurs réglables), la réservation **et** l'annulation en ligne sont **suspendues** pour cette
+  personne (même email ou même téléphone), avec un message propre à la limite (« Vous avez déjà
+  annulé 2 rendez-vous ces 30 derniers jours… »), distinct du message « trop tard ». La suspension
+  se lève d'elle-même quand ses annulations sortent de la période.
 - Les demandes faites **avant la mise en place de l'annulation en ligne** (25 novembre 2026)
   n'ont pas de lien : ces visiteurs doivent contacter l'entreprise.
 
@@ -101,6 +107,12 @@ demande apparaît dans l'admin avec le statut **« Annulé par le client »**. U
 ne peut plus être accepté par erreur.
 
 ### 6. Le travail du responsable (espace admin)
+
+Les listes longues sont **paginées** (« ‹ Précédent · Page 1 / 3 · Suivant › ») : rendez-vous par 10,
+responsables par 5, exceptions par 6. La page reste la même lors des mises à jour automatiques ; un
+changement de filtre revient à la page 1 ; le lien d'un email ouvre directement la bonne page.
+Dans une **règle spéciale**, une liste permet de choisir un responsable existant (son nom et son
+email sont remplis automatiquement).
 
 | Action | Ce qui se passe |
 |---|---|

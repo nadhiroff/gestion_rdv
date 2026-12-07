@@ -72,6 +72,10 @@ async function migrate(conn) {
       done.push('responsable par défaut rattaché à sa fiche');
     }
   }
+  // 4 quinquies. Règles d'annulation réglables par l'admin (valeurs d'origine : 2 annulations / 30 jours, 24 h avant)
+  for (const [c, def] of [['annul_max', 'INT NOT NULL DEFAULT 2'], ['annul_jours', 'INT NOT NULL DEFAULT 30'], ['annul_delai_h', 'INT NOT NULL DEFAULT 24']]) {
+    if (!(await columnExists(conn, 'settings', c))) { await conn.query(`ALTER TABLE settings ADD COLUMN ${c} ${def}`); done.push('settings.' + c); }
+  }
   // 4 bis. Dernière activité réelle de l'admin : déconnexion automatique après 30 min d'inactivité
   if (!(await columnExists(conn, 'admin_sessions', 'last_active'))) {
     await conn.query('ALTER TABLE admin_sessions ADD COLUMN last_active DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');
