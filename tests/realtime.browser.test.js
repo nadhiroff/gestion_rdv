@@ -80,5 +80,5 @@ const waitFor = async (b, expr, ms = 6000) => { const t = Date.now(); while (Dat
     await db.end();
   }
   console.log(`\n${pass} réussis, ${fail} échoués — réglages restaurés`);
-  process.exit(fail ? 1 : 0);
+  process.stdout.write('', () => process.exit(fail ? 1 : 0)); // attend l'écriture de la sortie (pipe)
 })().catch((e) => { console.error(e); process.exit(1); });

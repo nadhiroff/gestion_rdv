@@ -65,5 +65,5 @@ const book = (date, who, extra = {}) => call('POST', '/bookings', { date, nom: '
 
   await clean(); await db.end();
   console.log(`\n${pass} réussis, ${fail} échoués — données de test supprimées`);
-  process.exit(fail ? 1 : 0);
+  process.stdout.write('', () => process.exit(fail ? 1 : 0)); // attend l'écriture de la sortie (pipe)
 })().catch((e) => { console.error(e); process.exit(1); });

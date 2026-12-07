@@ -74,6 +74,39 @@ const waitFor = async (b, expr, ms = 8000) => { const t = Date.now(); while (Dat
     const dt = await waitFor(vis, `state.monthData.days.find(d=>d.date==='2028-06-08').restant===${avant - 1}`);
     ok(dt >= 0, `à la reconnexion, resynchronisation automatique (${avant} → ${avant - 1} en ${dt} ms)`);
 
+    console.log('Règle spéciale ajoutée sur un jour déjà partiellement réservé');
+    const DP = '2028-06-13';
+    for (const k of [1, 2]) await call('POST', '/bookings', { date: DP, nom: 'TESTX', prenom: 'Part' + k, tel: '+229 01450000' + k + '0', email: `part${k}@example.invalid` });
+    const A2 = await adminClient(); // la session A a été expirée volontairement plus haut
+    const ovr = await A2.call('POST', '/admin/date-overrides', { date_debut: DP, max_par_jour: 1, responsable_nom: 'TESTX-Resp', responsable_email: 'testx-resp@example.invalid', motif: '__TESTX__' });
+    const [[{ nDP }]] = await db.query("SELECT COUNT(*) nDP FROM bookings WHERE date=? AND nom='TESTX' AND status IN ('pending','accepted')", [DP]);
+    ok(ovr.s === 201 && nDP === 2, 'maximum abaissé à 1 alors que 2 demandes existent : les 2 demandes sont conservées');
+    ok((await call('POST', '/bookings', { date: DP, nom: 'TESTX', prenom: 'Part3', tel: '+229 0145000030', email: 'part3@example.invalid' })).s === 409, '… et aucune nouvelle demande n’est acceptée ce jour-là (journée complète)');
+    const mDP = (await call('GET', '/public/month?year=2028&month=5')).j.days.find((d) => d.date === DP);
+    ok(mDP.status === 'complet' && mDP.restant === 0, 'le calendrier affiche « Complet » (jamais un nombre de places négatif)');
+    await db.query("DELETE FROM date_overrides WHERE motif='__TESTX__'");
+    await db.query("DELETE FROM responsables WHERE nom='TESTX-Resp' AND id NOT IN (SELECT responsable_id FROM bookings WHERE responsable_id IS NOT NULL)");
+
+    console.log('Actualisation pendant l’envoi, connexion lente');
+    const slow = await launch('lent', { width: 390, height: 844, mobile: true }); browsers.push(slow);
+    await slow.goto(SITE + '/');
+    await slow.eval(`state.cursor={year:2028,month:5}; await loadMonth(); selectDay('2028-06-14'); return true;`);
+    await sleep(800);
+    await slow.eval(`const set=(id,v)=>{const e=document.getElementById(id); e.value=v; e.dispatchEvent(new Event('input'));}; set('f-nom','TESTX'); set('f-prenom','Lent'); set('f-tel','0145000077'); set('f-email','lent@example.invalid'); return true;`);
+    await slow.send('Network.enable');
+    await slow.send('Network.emulateNetworkConditions', { offline: false, latency: 2000, downloadThroughput: 50000, uploadThroughput: 20000 });
+    await slow.eval(`submitBooking(); return true;`);
+    await sleep(300);
+    const pendantEnvoi = await slow.eval(`return { enCours: state.submitting === true, boutonBloque: !!document.querySelector('.modal-box .btn-primary[disabled]') }`);
+    ok(pendantEnvoi.enCours && pendantEnvoi.boutonBloque, 'connexion lente (2 s) : bouton « Envoyer » bloqué pendant l’envoi (pas de double envoi)');
+    await slow.goto(SITE + '/'); // actualisation de la page pendant l'envoi
+    await slow.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await sleep(3000);
+    const [[{ nLent }]] = await db.query("SELECT COUNT(*) nLent FROM bookings WHERE email='lent@example.invalid'");
+    ok(nLent <= 1, `actualisation pendant l’envoi : ${nLent} demande enregistrée (jamais de doublon)`);
+    const renvoi = await call('POST', '/bookings', { date: '2028-06-14', nom: 'TESTX', prenom: 'Lent', tel: '+229 0145000077', email: 'lent@example.invalid' });
+    ok(nLent === 1 ? renvoi.s === 409 : renvoi.s === 201, `nouvel envoi après l’actualisation → ${renvoi.s} (${nLent === 1 ? 'déjà enregistrée : « demande en cours »' : 'première demande enregistrée'})`);
+
     console.log('Pages sur mobile et ordinateur (aucune erreur, pas de défilement horizontal)');
     for (const [w, h, mob] of [[390, 844, true], [1366, 900, false]]) {
       for (const url of ['/', '/admin']) {
@@ -92,5 +125,5 @@ const waitFor = async (b, expr, ms = 8000) => { const t = Date.now(); while (Dat
     await db.end();
   }
   console.log(`\n${pass} réussis, ${fail} échoués — données de test supprimées`);
-  process.exit(fail ? 1 : 0);
+  process.stdout.write('', () => process.exit(fail ? 1 : 0)); // attend l'écriture de la sortie (pipe)
 })().catch((e) => { console.error(e); process.exit(1); });

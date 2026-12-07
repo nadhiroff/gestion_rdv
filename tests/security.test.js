@@ -78,5 +78,5 @@ const CODE = process.env.ADMIN_CODE_TEST;
   ok(inj.s === 400, `injection SQL dans les champs → ${inj.s} (rejetée, aucune erreur serveur)`);
 
   console.log(`\n${pass} réussis, ${fail} échoués`);
-  process.exit(fail ? 1 : 0);
+  process.stdout.write('', () => process.exit(fail ? 1 : 0)); // attend l'écriture de la sortie (pipe)
 })().catch((e) => { console.error(e); process.exit(1); });

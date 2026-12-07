@@ -37,6 +37,7 @@ async function launch(name, { chrome = process.env.CHROME || 'chromium', width =
       if (r.result.exceptionDetails) throw new Error(`[${name}] ${r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text}`);
       return r.result.result.value;
     },
+    send, // commande DevTools brute (ex. Network.emulateNetworkConditions)
     async screenshot(file) { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(file, Buffer.from(r.result.data, 'base64')); },
     async close() { try { ws.close(); } catch {} proc.kill('SIGKILL'); setTimeout(() => fs.rmSync(prof, { recursive: true, force: true }), 500); },
   };

@@ -49,4 +49,4 @@ ok(/Écart/.test(S.validateSlotSettings({ ...base, ecart_min: -5 }).error || '')
 ok(/nécessite/.test(S.validateSlotSettings({ ...base, sep_active: false }).error || ''), 'client choisit l’heure sans séparation → refusé');
 ok(/aucun rendez-vous/.test(S.validateSlotSettings({ ...base, heure_ouverture: '08:00', heure_fermeture: '08:20' }).error || ''), 'journée trop courte pour un rendez-vous → refusé');
 console.log(`\n${pass} réussis, ${fail} échoués`);
-process.exit(fail ? 1 : 0);
+process.stdout.write('', () => process.exit(fail ? 1 : 0)); // attend l'écriture de la sortie (pipe)
