@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   expires_at DATETIME NOT NULL,
   revoked TINYINT(1) NOT NULL DEFAULT 0,
   ip VARCHAR(64) NULL,
+  last_active DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, -- dernière action réelle (inactivité > 30 min = déconnexion)
   INDEX idx_expires (expires_at)
 );
 

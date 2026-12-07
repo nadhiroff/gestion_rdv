@@ -243,6 +243,10 @@
 
   /* ---------- Login close ---------- */
   .login-box { position: relative; }
+  /* Page de connexion admin à part entière : plus de calendrier client derrière (on ne la confond plus avec le site) */
+  .login-back { margin-top: 18px; background: none; border: none; color: var(--ink-soft); font-size: 0.8rem; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; }
+  .login-back:hover { color: var(--primary); background: var(--surface-tint); }
+  .login-idle { margin-top: 12px; justify-content: center; font-size: 0.8rem; color: var(--ink-soft); background: var(--surface-tint); padding: 8px 10px; border-radius: 8px; }
   .login-quit { position: absolute; top: 12px; right: 12px; background: var(--surface-tint); border: none; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--ink-soft); transition: background .15s, color .15s; }
   .login-quit:hover { background: var(--danger-soft); color: var(--danger); }
 
@@ -720,6 +724,23 @@ function renderConfirmDialogModal() {
     </div>`;
 }
 
+/* ---- Déconnexion après 30 min d'inactivité (décidée par le serveur ; la page suit l'activité réelle) ---- */
+const IDLE_MS = 30 * 60 * 1000;
+let lastUserAction = Date.now();
+function userRecentlyActive() { return Date.now() - lastUserAction < 60 * 1000; }
+let lastMove = 0;
+['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'].forEach(ev => window.addEventListener(ev, () => { lastUserAction = Date.now(); }, { passive: true, capture: true }));
+window.addEventListener('mousemove', () => { const n = Date.now(); if (n - lastMove > 5000) { lastMove = n; lastUserAction = n; } }, { passive: true });
+setInterval(() => {
+  if (state.view !== 'admin' || !state.adminToken) return;
+  // Actif : on prévient le serveur (une fois par minute). Inactif depuis 30 min : on vérifie
+  // (le serveur refuse ; si un autre onglet est actif, la session continue ici aussi).
+  if (userRecentlyActive() || Date.now() - lastUserAction > IDLE_MS) api('/admin/session').catch(() => {});
+}, 60 * 1000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state.view === 'admin' && state.adminToken && Date.now() - lastUserAction > IDLE_MS) api('/admin/session').catch(() => {});
+});
+
 function readCookie(name) {
   const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
   return m ? decodeURIComponent(m[1]) : '';
@@ -728,6 +749,8 @@ async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   const method = (opts.method || 'GET').toUpperCase();
   if (method !== 'GET' && path.startsWith('/admin')) headers['X-CSRF-Token'] = readCookie('rdv_csrf'); // anti-CSRF
+  // Action réelle récente (clic, frappe…) : prolonge la session. Les actualisations automatiques seules ne la prolongent pas.
+  if (path.startsWith('/admin') && userRecentlyActive()) headers['X-Admin-Activity'] = '1';
   let res;
   try {
     res = await fetch(API + path, { ...opts, headers, credentials: 'include' }); // cookie de session HttpOnly
@@ -735,12 +758,16 @@ async function api(path, opts = {}) {
     throw new Error("Impossible de joindre le serveur. Vérifiez votre connexion internet.");
   }
   const quiet = path === '/admin/login' || path === '/admin/session';
-  if (res.status === 401 && path.startsWith('/admin') && !quiet && state.adminToken) {
-    state.adminToken = null; state.adminSettings = null;
-    render();
-    showToast('error', 'Votre session a expiré ou a été fermée : reconnectez-vous.');
-  }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path.startsWith('/admin') && path !== '/admin/login') {
+    if (data.code === 'IDLE') state.idleLogout = data.error;
+    if (state.adminToken) {
+      state.adminToken = null; state.adminSettings = null;
+      reconnectRealtime(); // quitte le canal admin
+      render();
+      if (!quiet && data.code !== 'IDLE') showToast('error', 'Votre session a expiré ou a été fermée : reconnectez-vous.');
+    }
+  }
   if (!res.ok) {
     const err = new Error(data.error || 'Erreur');
     err.code = data.code; err.data = data; err.status = res.status;
@@ -832,6 +859,7 @@ async function adminLogin(code) {
     await api('/admin/login', { method: 'POST', body: JSON.stringify({ code }) });
     state.adminLoginError = '';
     setLoginPhase('success');
+    state.idleLogout = null;
     await new Promise(r => setTimeout(r, 650)); // laisse voir la coche verte
     state.adminToken = true;
     state.loginPhase = 'idle';
@@ -1631,7 +1659,6 @@ function renderAdmin() {
     return `
       <div class="login-overlay">
         <div class="login-box">
-          <button class="login-quit" title="Quitter" onclick="quitLogin()">${ic('x', 15)}</button>
           <div class="login-ic">${ic('lock', 24)}</div>
           <h3 class="display" style="margin:0 0 4px">Accès administrateur</h3>
           <p class="sub" style="color:var(--ink-soft);font-size:0.85rem;margin-bottom:18px">Entrez votre code d'accès pour continuer</p>
@@ -1641,9 +1668,10 @@ function renderAdmin() {
             ${state.loginPhase === 'checking' ? '<span class="spinner"></span> Vérification…' : state.loginPhase === 'success' ? ic('check',18) + ' Connecté' : ic('lock',16) + ' Se connecter'}
           </button>
           <p class="hint" style="justify-content:center;margin-top:10px">La connexion se lance toute seule dès que le code est complet (ou touche Entrée).</p>
+          ${state.idleLogout ? `<p class="msg info login-idle">${ic('clock', 15)} ${esc(state.idleLogout)}</p>` : ''}
+          <button class="login-back" onclick="quitLogin()">${ic('calendar', 14)} Aller au site de prise de rendez-vous</button>
         </div>
       </div>
-      <div class="page">${renderCalendar(state.monthData, 'client')}</div>
     `;
   }
 

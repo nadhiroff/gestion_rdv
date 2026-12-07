@@ -215,7 +215,9 @@ async function verifySmtp() {
 }
 
 // ---------- Auth admin : cookie HttpOnly + session révocable + anti-CSRF ----------
-const SESSION_HOURS = 12;
+const SESSION_HOURS = 12;   // durée maximale d'une session, même active
+const IDLE_MINUTES = 30;    // déconnexion automatique après 30 min sans action réelle de l'admin
+const IDLE_ERROR = { code: 'IDLE', error: `Vous avez été déconnecté après ${IDLE_MINUTES} minutes d'inactivité. Entrez à nouveau votre code.` };
 const SESSION_COOKIE = 'rdv_admin';
 const CSRF_COOKIE = 'rdv_csrf';
 const JWT_SECRET = process.env.JWT_SECRET || '';
@@ -233,21 +235,35 @@ async function createAdminSession(req, res) {
   pool.query('DELETE FROM admin_sessions WHERE expires_at < NOW() - INTERVAL 1 DAY').catch(() => {});
   return jti;
 }
-// Vérifie le cookie de session ; renvoie la charge utile ou null
+// Vérifie le cookie de session ; renvoie la charge utile, { idle: true } si inactif trop longtemps, ou null
 async function readAdminSession(req) {
   const token = req.cookies && req.cookies[SESSION_COOKIE];
   if (!token) return null;
   try {
     const p = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }); // « none » et autres algorithmes refusés
     if (p.role !== 'admin' || !p.jti) return null;
-    const [[row]] = await pool.query('SELECT revoked FROM admin_sessions WHERE jti = ? AND expires_at > NOW()', [p.jti]);
+    const [[row]] = await pool.query(
+      'SELECT revoked, last_active > NOW() - INTERVAL ? MINUTE AS alive FROM admin_sessions WHERE jti = ? AND expires_at > NOW()', [IDLE_MINUTES, p.jti]);
     if (!row || row.revoked) return null;
+    if (!row.alive) {
+      await pool.query('UPDATE admin_sessions SET revoked = 1 WHERE jti = ?', [p.jti]);
+      onAdminLogout(p.jti); // l'onglet resté ouvert ne reçoit plus les notifications admin
+      return { idle: true };
+    }
     return p;
   } catch (e) { return null; }
+}
+// Action réelle de l'admin (modification, ou en-tête X-Admin-Activity envoyé par la page après un clic / une frappe).
+// Les actualisations automatiques en arrière-plan ne prolongent pas la session.
+async function touchAdminSession(req, p) {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) || req.get('X-Admin-Activity') === '1') {
+    await pool.query('UPDATE admin_sessions SET last_active = NOW() WHERE jti = ? AND last_active < NOW() - INTERVAL 20 SECOND', [p.jti]);
+  }
 }
 async function requireAdmin(req, res, next) {
   try {
     const p = await readAdminSession(req);
+    if (p && p.idle) return res.status(401).json(IDLE_ERROR);
     if (!p) return res.status(401).json({ error: 'Session expirée ou invalide, reconnectez-vous' });
     // Anti-CSRF (double soumission) : toute requête qui modifie quelque chose doit renvoyer le jeton
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
@@ -255,6 +271,7 @@ async function requireAdmin(req, res, next) {
       if (!h || h !== p.csrf || h !== (req.cookies[CSRF_COOKIE] || '')) return res.status(403).json({ error: 'Requête refusée (protection CSRF). Rechargez la page.' });
     }
     req.admin = p;
+    await touchAdminSession(req, p);
     next();
   } catch (e) { next(e); }
 }
@@ -844,8 +861,10 @@ app.post('/api/admin/login', loginLimiter, async (req, res) => {
 // Session en cours ? (la page ne peut pas lire le cookie HttpOnly)
 app.get('/api/admin/session', asyncHandler(async (req, res) => {
   const p = await readAdminSession(req);
+  if (p && p.idle) return res.status(401).json(IDLE_ERROR);
   if (!p) return res.status(401).json({ error: 'Non connecté' });
-  res.json({ ok: true });
+  await touchAdminSession(req, p);
+  res.json({ ok: true, idleMinutes: IDLE_MINUTES });
 }));
 
 // ---------- Routes admin (protégées) ----------
@@ -1590,7 +1609,7 @@ io.use(async (socket, next) => {
   try {
     const cookies = Object.fromEntries(String(socket.handshake.headers.cookie || '').split(';').map((c) => c.trim().split('=').map(decodeURIComponent)).filter((x) => x[0]));
     const p = await readAdminSession({ cookies });
-    socket.data.adminJti = p ? p.jti : null;
+    socket.data.adminJti = p && !p.idle ? p.jti : null;
     next();
   } catch (e) { next(); }
 });

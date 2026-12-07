@@ -43,6 +43,11 @@ async function migrate(conn) {
     ip VARCHAR(64) NULL,
     INDEX idx_expires (expires_at)
   )`);
+  // 4 bis. Dernière activité réelle de l'admin : déconnexion automatique après 30 min d'inactivité
+  if (!(await columnExists(conn, 'admin_sessions', 'last_active'))) {
+    await conn.query('ALTER TABLE admin_sessions ADD COLUMN last_active DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');
+    done.push('admin_sessions.last_active');
+  }
 
   // 5. Paramètres des créneaux (phase 2) + versions (verrouillage optimiste : un 2e admin est averti au lieu d'écraser)
   const settingCols = [

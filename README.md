@@ -127,7 +127,14 @@ n'est renseigné, personne n'est prévenu des nouvelles demandes.**
 - **Connexion automatique** : dès que le code complet est tapé, la vérification démarre toute seule
   (animation « Vérification… » puis coche verte « Connecté »). La touche Entrée fonctionne aussi.
 - La session est gardée dans un **cookie sécurisé** (HttpOnly, SameSite=Strict, HTTPS), illisible
-  par les scripts de la page, et valable **12 heures**.
+  par les scripts de la page, et valable **12 heures** au maximum.
+- **Déconnexion automatique après 30 minutes d'inactivité** (aucun clic, frappe ni défilement) :
+  l'écran du code s'affiche avec le message « déconnecté après 30 minutes d'inactivité ».
+  Les actualisations automatiques de la page ne comptent pas comme une activité. Un onglet admin
+  resté ouvert ne déconnecte pas un autre onglet où l'on travaille. Le délai se change dans
+  `backend/server.js` (`IDLE_MINUTES`).
+- La page `/admin` est une page de connexion à part : on ne peut pas la confondre avec le site client
+  (lien « Aller au site de prise de rendez-vous » en bas).
 - **Déconnexion** : la session est révoquée côté serveur (le cookie ne peut plus être réutilisé).
 - **Changement du code** (*Réglages généraux* › Code d'accès admin, code actuel demandé) : toutes les
   **autres** sessions admin ouvertes sont déconnectées.
@@ -293,7 +300,7 @@ sudo systemctl enable --now rdv-api
 
 ## Sécurité
 - Le code admin n'est jamais stocké en clair (bcrypt).
-- Les routes `/api/admin/*` exigent un token JWT valide (12h), obtenu via `/api/admin/login`.
+- Les routes `/api/admin/*` exigent un token JWT valide (12h maximum, 30 min d'inactivité), obtenu via `/api/admin/login`.
 - Limitation de débit (`express-rate-limit`) sur la connexion admin et sur la création de rendez-vous
   pour limiter les abus / brute-force.
 - Pensez à mettre `FRONTEND_ORIGIN` dans `.env` à l'URL exacte de votre site en production (CORS).
