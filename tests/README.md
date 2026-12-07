@@ -1,0 +1,13 @@
+# Tests
+
+Toujours contre l'API **locale** (`cd backend && npm start`, port 4000) et la base **locale** — jamais la production.
+Les données de test portent des noms reconnaissables (`TESTREG`, `__VAL__`…) et sont supprimées à la fin.
+
+| Fichier | Contenu | Lancer |
+|---|---|---|
+| `regression.test.js` | Réservation, une demande par personne, maximum sous concurrence, refus / même jour / rétablir, acceptation et conflit, annulation, API publiques | `ADMIN_CODE_TEST=xxxx node tests/regression.test.js` |
+| `validation.test.js` | Validation serveur des routes admin (réglages, périodes, règles spéciales, accès sans connexion) | `ADMIN_CODE_TEST=xxxx node tests/validation.test.js` |
+| `admin-ui.inject.js` | Interface admin : boutons désactivés, œil des codes, anti double clic, avertissement de sortie | script injecté dans la page admin connectée (Chromium headless) |
+
+- `ADMIN_CODE_TEST` : **obligatoire**, code admin de la base locale. Ne jamais l'écrire dans un fichier du dépôt.
+- `API` : facultatif, `http://localhost:4000` par défaut.

@@ -6,6 +6,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const rateLimit = require('express-rate-limit');
+const V = require('./validate'); // validation des formulaires admin
 
 // Nettoie une variable d'environnement : enlève les espaces avant/après, et retire
 // des guillemets simples ou doubles si l'utilisateur les a mis autour de la valeur
@@ -525,7 +526,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
 // ---------- Auth admin ----------
 app.post('/api/admin/login', loginLimiter, async (req, res) => {
   try {
-    // String() : un code envoyé comme nombre (ex: 9865) faisait planter bcrypt -> "Erreur serveur"
+    // String() : un code envoyé comme nombre (ex: 1234) faisait planter bcrypt -> "Erreur serveur"
     const code = req.body && req.body.code != null ? String(req.body.code).trim() : '';
     if (!code) return res.status(400).json({ error: 'Code requis' });
     const settings = await getSettings();
@@ -549,13 +550,14 @@ app.get('/api/admin/settings', asyncHandler(async (req, res) => {
 }));
 
 app.put('/api/admin/settings', asyncHandler(async (req, res) => {
-  const { responsable_nom, responsable_email, max_par_jour, jours_fermes } = req.body;
-  const joursFermesStr = Array.isArray(jours_fermes) ? jours_fermes.join(',') : (jours_fermes || '');
+  const v = V.validateSettings(req.body);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  const { responsable_nom, responsable_email, max_par_jour, jours_fermes } = v.value;
   await pool.query(
     'UPDATE settings SET responsable_nom=?, responsable_email=?, max_par_jour=?, jours_fermes=? WHERE id=1',
-    [responsable_nom || '', responsable_email || '', Number(max_par_jour) || 1, joursFermesStr]
+    [responsable_nom, responsable_email, max_par_jour, jours_fermes]
   );
-  res.json({ ok: true });
+  res.json({ ok: true, ...v.value });
 }));
 
 app.post('/api/admin/change-code', asyncHandler(async (req, res) => {
@@ -928,27 +930,23 @@ app.get('/api/admin/responsables', asyncHandler(async (req, res) => {
 }));
 
 app.post('/api/admin/blocked-dates', asyncHandler(async (req, res) => {
-  const { date_debut, date_fin, motif } = req.body;
-  if (!date_debut) return res.status(400).json({ error: 'date_debut requise' });
-  const fin = date_fin || date_debut; // permet de bloquer une seule journée
-  const [result] = await pool.query(
-    'INSERT INTO blocked_dates (date_debut, date_fin, motif) VALUES (?, ?, ?)',
-    [date_debut, fin, motif || '']
-  );
-  res.status(201).json({ id: result.insertId, date_debut, date_fin: fin, motif: motif || '' });
+  const v = V.validateBlocked(req.body);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  const { date_debut, date_fin, motif } = v.value;
+  const [result] = await pool.query('INSERT INTO blocked_dates (date_debut, date_fin, motif) VALUES (?, ?, ?)', [date_debut, date_fin, motif]);
+  res.status(201).json({ id: result.insertId, date_debut, date_fin, motif });
 }));
 
 // Modifier une période bloquée existante (édition depuis la liste)
 app.put('/api/admin/blocked-dates/:id', asyncHandler(async (req, res) => {
-  const { date_debut, date_fin, motif } = req.body;
-  if (!date_debut) return res.status(400).json({ error: 'date_debut requise' });
-  const fin = date_fin || date_debut;
-  const [result] = await pool.query(
-    'UPDATE blocked_dates SET date_debut=?, date_fin=?, motif=? WHERE id=?',
-    [date_debut, fin, motif || '', req.params.id]
-  );
+  const id = V.validId(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Introuvable' });
+  const v = V.validateBlocked(req.body);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  const { date_debut, date_fin, motif } = v.value;
+  const [result] = await pool.query('UPDATE blocked_dates SET date_debut=?, date_fin=?, motif=? WHERE id=?', [date_debut, date_fin, motif, id]);
   if (result.affectedRows === 0) return res.status(404).json({ error: 'Introuvable' });
-  res.json({ id: Number(req.params.id), date_debut, date_fin: fin, motif: motif || '' });
+  res.json({ id, date_debut, date_fin, motif });
 }));
 
 app.delete('/api/admin/blocked-dates/:id', asyncHandler(async (req, res) => {
@@ -963,28 +961,28 @@ app.get('/api/admin/date-overrides', asyncHandler(async (req, res) => {
 }));
 
 app.post('/api/admin/date-overrides', asyncHandler(async (req, res) => {
-  const { date_debut, date_fin, max_par_jour, responsable_nom, responsable_email, motif } = req.body;
-  if (!date_debut) return res.status(400).json({ error: 'date_debut requise' });
-  const fin = date_fin || date_debut; // pas de date_fin => une seule journée
-  const max = max_par_jour === '' || max_par_jour === undefined || max_par_jour === null ? null : Number(max_par_jour);
+  const v = V.validateOverride(req.body);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  const o = v.value;
   const [result] = await pool.query(
     'INSERT INTO date_overrides (date_debut, date_fin, max_par_jour, responsable_nom, responsable_email, motif) VALUES (?, ?, ?, ?, ?, ?)',
-    [date_debut, fin, max, responsable_nom || null, responsable_email || null, motif || '']
+    [o.date_debut, o.date_fin, o.max_par_jour, o.responsable_nom, o.responsable_email, o.motif]
   );
-  res.status(201).json({ id: result.insertId, date_debut, date_fin: fin, max_par_jour: max, responsable_nom: responsable_nom || null, responsable_email: responsable_email || null, motif: motif || '' });
+  res.status(201).json({ id: result.insertId, ...o });
 }));
 
 app.put('/api/admin/date-overrides/:id', asyncHandler(async (req, res) => {
-  const { date_debut, date_fin, max_par_jour, responsable_nom, responsable_email, motif } = req.body;
-  if (!date_debut) return res.status(400).json({ error: 'date_debut requise' });
-  const fin = date_fin || date_debut;
-  const max = max_par_jour === '' || max_par_jour === undefined || max_par_jour === null ? null : Number(max_par_jour);
+  const id = V.validId(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Introuvable' });
+  const v = V.validateOverride(req.body);
+  if (!v.ok) return res.status(400).json({ error: v.error });
+  const o = v.value;
   const [result] = await pool.query(
     'UPDATE date_overrides SET date_debut=?, date_fin=?, max_par_jour=?, responsable_nom=?, responsable_email=?, motif=? WHERE id=?',
-    [date_debut, fin, max, responsable_nom || null, responsable_email || null, motif || '', req.params.id]
+    [o.date_debut, o.date_fin, o.max_par_jour, o.responsable_nom, o.responsable_email, o.motif, id]
   );
   if (result.affectedRows === 0) return res.status(404).json({ error: 'Introuvable' });
-  res.json({ id: Number(req.params.id), date_debut, date_fin: fin, max_par_jour: max, responsable_nom: responsable_nom || null, responsable_email: responsable_email || null, motif: motif || '' });
+  res.json({ id, ...o });
 }));
 
 app.delete('/api/admin/date-overrides/:id', asyncHandler(async (req, res) => {

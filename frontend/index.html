@@ -437,6 +437,13 @@
   .input-suffix { position: relative; }
   .input-suffix input { padding-right: 52px; }
   .input-suffix span { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--ink-soft); font-weight: 600; font-size: 0.88rem; pointer-events: none; }
+  /* Champ de code avec bouton œil */
+  .pw-wrap { position: relative; }
+  .pw-wrap input { padding-right: 46px; }
+  .pw-eye { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; display: grid; place-items: center; border: none; border-radius: 8px; background: transparent; color: var(--ink-soft); cursor: pointer; }
+  .pw-eye:hover { background: var(--accent-soft); color: var(--accent); }
+  .pw-eye:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .btn:disabled, .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; box-shadow: none; transform: none; }
   .legal-box { max-width: 680px; }
   .legal-body { max-height: min(70vh, 640px); overflow-y: auto; font-size: 0.88rem; line-height: 1.6; color: var(--ink); }
   .legal-body h4 { font-family: 'Space Grotesk', sans-serif; font-size: 0.95rem; margin: 18px 0 6px; color: var(--accent-dark); }
@@ -497,6 +504,7 @@ function ic(name, size) {
     settings: '<path d="M4 6h12"/><circle cx="18" cy="6" r="2"/><path d="M20 12H8"/><circle cx="6" cy="12" r="2"/><path d="M4 18h9"/><circle cx="15" cy="18" r="2"/>',
     close: '<path d="M6 6l12 12M6 18L18 6"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2"/><path d="M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
     check: '<path d="M4 12.5l5 5L20 6.5"/>',
     checkCircle: '<circle cx="12" cy="12" r="9.5"/><path d="M8 12.5l2.6 2.6L16 9.5"/>',
     mail: '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3.5 6.5L12 13l8.5-6.5"/>',
@@ -567,6 +575,7 @@ const state = {
   newBlock: { id: null, date_debut: '', date_fin: '', motif: '' },
   showPastExceptions: false,
   codeChanging: false,
+  settingsSaving: false, blockSaving: false, overrideSaving: false, // boutons en « chargement » (anti double clic)
   adminMenuOpen: false,
   // Lien d'email « Accepter ou refuser cette demande » : /admin?rdv=<id>
   focusBookingId: isAdminUrl() ? (Number(new URLSearchParams(location.search).get('rdv')) || null) : null,
@@ -1080,11 +1089,17 @@ function deleteBooking(id) {
 }
 
 async function saveSettings() {
+  if (state.settingsSaving) return;
+  state.settingsSaving = true; renderKeepingEdits();
   try {
     await api('/admin/settings', { method: 'PUT', body: JSON.stringify(state.adminSettings) });
+    const fresh = await api('/admin/settings');
+    state.adminSettings = fresh; lastServer.settings = JSON.stringify(fresh); // nouvelle référence « enregistrée »
     showToast('success', 'Paramètres enregistrés avec succès.');
     loadMonth();
+    api('/admin/stats').then(st => { state.stats = st; renderKeepingEdits(); }).catch(() => {});
   } catch (e) { showToast('error', e.message); }
+  state.settingsSaving = false;
   render();
 }
 function toggleClosedWeekday(idx) {
@@ -1102,6 +1117,8 @@ function toggleClosedWeekday(idx) {
 async function addOrUpdateBlockedDate() {
   const { id, date_debut, date_fin, motif } = state.newBlock;
   if (!date_debut) { showToast('error', 'Choisissez au moins une date de début.'); return; }
+  if (state.blockSaving) return;
+  state.blockSaving = true; renderKeepingEdits();
   try {
     if (id) {
       await api(`/admin/blocked-dates/${id}`, { method: 'PUT', body: JSON.stringify({ date_debut, date_fin: date_fin || date_debut, motif }) });
@@ -1112,8 +1129,10 @@ async function addOrUpdateBlockedDate() {
     }
     state.newBlock = { id: null, date_debut: '', date_fin: '', motif: '' };
     state.blockedDates = await api('/admin/blocked-dates');
+    lastServer.blocked = JSON.stringify(state.blockedDates);
+    state.blockSaving = false;
     loadMonth();
-  } catch (e) { showToast('error', e.message); render(); }
+  } catch (e) { showToast('error', e.message); state.blockSaving = false; renderKeepingEdits(); }
 }
 function editBlockedDate(b) {
   state.newBlock = { id: b.id, date_debut: b.date_debut, date_fin: b.date_fin !== b.date_debut ? b.date_fin : '', motif: b.motif || '' };
@@ -1147,6 +1166,8 @@ function removeBlockedDate(id) {
 async function addOrUpdateOverride() {
   const o = state.newOverride;
   if (!o.date_debut) { showToast('error', 'Choisissez au moins une date de début.'); return; }
+  if (state.overrideSaving) return;
+  state.overrideSaving = true; renderKeepingEdits();
   const payload = {
     date_debut: o.date_debut,
     date_fin: o.date_fin || o.date_debut,
@@ -1165,8 +1186,10 @@ async function addOrUpdateOverride() {
     }
     state.newOverride = { id: null, date_debut: '', date_fin: '', max_par_jour: '', responsable_nom: '', responsable_email: '', motif: '' };
     state.dateOverrides = await api('/admin/date-overrides');
+    lastServer.overrides = JSON.stringify(state.dateOverrides);
+    state.overrideSaving = false;
     loadMonth();
-  } catch (e) { showToast('error', e.message); render(); }
+  } catch (e) { showToast('error', e.message); state.overrideSaving = false; renderKeepingEdits(); }
 }
 function editOverride(o) {
   state.newOverride = {
@@ -1263,6 +1286,7 @@ function render() {
   attachFormListeners();
   if (state.slotForm.bookingId && document.getElementById('slot-form-container')) renderSlotForm(); // garde le formulaire ouvert
   updatePendingIndicators();
+  updateFormButtons();
   renderToast();
 }
 
@@ -1569,7 +1593,7 @@ function renderAdmin() {
         <p class="hint">${ic('info',14)}<span>Besoin d'un autre maximum ou d'un autre responsable seulement certains jours ? Utilisez plutôt une <a href="#" onclick="setAdminSection('exceptions');return false">règle spéciale</a>.</span></p>
         ${renderActivity()}
         <div class="panel-foot">
-          <button class="btn btn-primary btn-sm" onclick="saveAdminSettings()">${ic('check',15)} Enregistrer</button>
+          <button class="btn btn-primary btn-sm btn-save-settings" data-part="resp" onclick="saveAdminSettings()" disabled>${state.settingsSaving ? '<span class="spinner"></span> Enregistrement…' : ic('check',15) + ' Enregistrer'}</button>
         </div>
       </div>`;
 
@@ -1590,16 +1614,17 @@ function renderAdmin() {
           <div class="recap-title">Code d'accès admin</div>
           <p class="hint" style="margin:0 0 10px">Changez le code qui protège cet espace. Le code actuel est demandé par sécurité.</p>
           <div class="row2">
-            <div class="field" style="margin-bottom:8px"><label>Code actuel</label><input id="c-current" type="password" autocomplete="current-password" /></div>
-            <div class="field" style="margin-bottom:8px"><label>Nouveau code</label><input id="c-new" type="password" autocomplete="new-password" placeholder="4 caractères min." /></div>
+            <div class="field" style="margin-bottom:8px"><label for="c-current">Code actuel</label><div class="pw-wrap"><input id="c-current" type="password" autocomplete="current-password" /><button type="button" class="pw-eye" onclick="togglePw('c-current', this)" aria-label="Afficher le code" title="Afficher le code" aria-pressed="false" aria-controls="c-current">${ic('eye', 17)}</button></div></div>
+            <div class="field" style="margin-bottom:8px"><label for="c-new">Nouveau code</label><div class="pw-wrap"><input id="c-new" type="password" autocomplete="new-password" placeholder="4 caractères min." /><button type="button" class="pw-eye" onclick="togglePw('c-new', this)" aria-label="Afficher le code" title="Afficher le code" aria-pressed="false" aria-controls="c-new">${ic('eye', 17)}</button></div></div>
           </div>
-          <div class="field" style="margin-bottom:10px"><label>Confirmer le nouveau code</label><input id="c-confirm" type="password" autocomplete="new-password" /></div>
-          <button class="btn btn-secondary btn-sm" onclick="changeAdminCode()" ${state.codeChanging ? 'disabled' : ''}>
+          <div class="field" style="margin-bottom:10px"><label for="c-confirm">Confirmer le nouveau code</label><div class="pw-wrap"><input id="c-confirm" type="password" autocomplete="new-password" /><button type="button" class="pw-eye" onclick="togglePw('c-confirm', this)" aria-label="Afficher le code" title="Afficher le code" aria-pressed="false" aria-controls="c-confirm">${ic('eye', 17)}</button></div></div>
+          <p class="msg error" id="code-hint" hidden></p>
+          <button id="btn-code" class="btn btn-secondary btn-sm" onclick="changeAdminCode()" disabled>
             ${state.codeChanging ? '<span class="spinner"></span> Enregistrement…' : ic('lock',15) + ' Changer le code'}
           </button>
         </div>
         <div class="panel-foot">
-          <button class="btn btn-primary btn-sm" onclick="saveAdminSettings()">${ic('check',15)} Enregistrer</button>
+          <button class="btn btn-primary btn-sm btn-save-settings" data-part="jours" onclick="saveAdminSettings()" disabled>${state.settingsSaving ? '<span class="spinner"></span> Enregistrement…' : ic('check',15) + ' Enregistrer'}</button>
         </div>
       </div>`;
 
@@ -1624,7 +1649,7 @@ function renderAdmin() {
         <div class="field"><label>Motif (optionnel)</label><input id="b-motif" value="${esc(state.newBlock.motif)}" placeholder="Congés, formation, jour férié..." /></div>
         <p class="hint">${ic('info',14)}<span>Le motif (ex. « Congés ») est <b>affiché aux visiteurs</b> dans le bandeau « Période bloquée ». Laissez-le vide pour ne rien afficher.</span></p>
         <div class="panel-foot">
-          <button class="btn btn-primary btn-sm" onclick="submitBlockedDate()">${state.newBlock.id ? ic('check',15) + ' Mettre à jour' : ic('plus',15) + ' Bloquer'}</button>
+          <button id="btn-block" class="btn btn-primary btn-sm" onclick="submitBlockedDate()" disabled>${state.blockSaving ? '<span class="spinner"></span> Envoi…' : state.newBlock.id ? ic('check',15) + ' Mettre à jour' : ic('plus',15) + ' Bloquer'}</button>
           ${state.newBlock.id ? `<button class="btn btn-ghost btn-sm" onclick="cancelEditBlock()">Annuler</button>` : ''}
         </div>
       </div>`;
@@ -1644,7 +1669,7 @@ function renderAdmin() {
         </div>
         <div class="field"><label>Motif (optionnel)</label><input id="o-motif" value="${esc(state.newOverride.motif)}" placeholder="Ex: forte affluence, remplaçant..." /></div>
         <div class="panel-foot">
-          <button class="btn btn-primary btn-sm" onclick="submitOverride()">${state.newOverride.id ? ic('check',15) + ' Mettre à jour' : ic('plus',15) + ' Ajouter la règle'}</button>
+          <button id="btn-override" class="btn btn-primary btn-sm" onclick="submitOverride()" disabled>${state.overrideSaving ? '<span class="spinner"></span> Envoi…' : state.newOverride.id ? ic('check',15) + ' Mettre à jour' : ic('plus',15) + ' Ajouter la règle'}</button>
           ${state.newOverride.id ? `<button class="btn btn-ghost btn-sm" onclick="cancelEditOverride()">Annuler</button>` : ''}
         </div>
       </div>`;
@@ -1880,16 +1905,15 @@ function togglePastExceptions() {
 }
 async function changeAdminCode() {
   const v = id => (document.getElementById(id)?.value || '').trim();
-  const currentCode = v('c-current'), newCode = v('c-new'), confirm = v('c-confirm');
-  if (!currentCode || !newCode) return showToast('error', 'Renseignez le code actuel et le nouveau code.');
-  if (newCode.length < 4) return showToast('error', 'Le nouveau code doit faire au moins 4 caractères.');
-  if (newCode !== confirm) return showToast('error', 'La confirmation ne correspond pas au nouveau code.');
-  state.codeChanging = true; render();
+  const currentCode = v('c-current'), newCode = v('c-new');
+  if (codeFormProblem() !== '' || state.codeChanging) return;
+  state.codeChanging = true; updateFormButtons();
   try {
     await api('/admin/change-code', { method: 'POST', body: JSON.stringify({ currentCode, newCode }) });
+    ['c-current', 'c-new', 'c-confirm'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
     showToast('success', 'Code admin modifié. Utilisez le nouveau code à la prochaine connexion.');
   } catch (e) { showToast('error', e.message); }
-  state.codeChanging = false; render();
+  state.codeChanging = false; updateFormButtons();
 }
 
 /* ===================== Petits helpers d'inputs ===================== */
@@ -1898,6 +1922,7 @@ function toggleAdminMenu() {
   render();
 }
 function setAdminSection(s) {
+  if (s !== state.adminSection && hasUnsavedChanges() && !confirm('Vous avez des modifications non enregistrées. Les abandonner ?')) return;
   state.adminSection = s;
   state.adminMenuOpen = false; // referme le menu ☰ sur téléphone après le choix
   try { localStorage.setItem('rdv_admin_section', s); } catch (e) {}
@@ -1929,9 +1954,9 @@ function submitOverride() {
   addOrUpdateOverride();
 }
 function saveAdminSettings() {
-  state.adminSettings.responsable_nom = document.getElementById('s-nom').value;
-  state.adminSettings.responsable_email = document.getElementById('s-email').value;
-  state.adminSettings.max_par_jour = Number(document.getElementById('s-max').value) || 1;
+  const f = readSettingsForm();
+  if (!f) { showToast('error', 'Vérifiez le formulaire : email valide et maximum entre 1 et 1000.'); return; }
+  Object.assign(state.adminSettings, f);
   saveSettings();
 }
 function doAdminLogin() {
@@ -2087,6 +2112,87 @@ function escHandler(e) {
   if (e.key === 'Escape' && state.legalModal) return closeLegal();
   if (e.key === 'Escape' && state.showBookingModal) closeBookingModal();
 }
+
+/* ===================== Boutons actifs seulement si utiles ===================== */
+const EMAIL_OK = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+const ISO_OK = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(new Date(v + 'T00:00:00').getTime());
+const valOf = id => (document.getElementById(id)?.value ?? '');
+const normJours = v => String(v || '').split(',').filter(Boolean).map(Number).sort((a, b) => a - b).join(',');
+function savedSettings() { try { return JSON.parse(lastServer.settings || 'null'); } catch (e) { return null; } }
+// Valeurs du formulaire « Responsable & capacité » (null si invalide)
+function readSettingsForm() {
+  if (!document.getElementById('s-nom')) return null;
+  const nom = valOf('s-nom').trim(), email = valOf('s-email').trim().toLowerCase(), maxS = valOf('s-max').trim();
+  const max = Number(maxS);
+  if (email && !EMAIL_OK(email)) return null;
+  if (!/^\d+$/.test(maxS) || max < 1 || max > 1000) return null;
+  return { responsable_nom: nom, responsable_email: email, max_par_jour: max };
+}
+function respDirty() {
+  const sv = savedSettings(); if (!sv || !document.getElementById('s-nom')) return false;
+  return valOf('s-nom').trim() !== (sv.responsable_nom || '') || valOf('s-email').trim().toLowerCase() !== (sv.responsable_email || '').toLowerCase() || valOf('s-max').trim() !== String(sv.max_par_jour);
+}
+function joursDirty() {
+  const sv = savedSettings(); if (!sv || !state.adminSettings) return false;
+  return normJours(state.adminSettings.jours_fermes) !== normJours(sv.jours_fermes);
+}
+function codeFormProblem() {
+  const c = valOf('c-current'), n = valOf('c-new'), k = valOf('c-confirm');
+  if (!c || !n || !k) return ' '; // incomplet : bouton désactivé, sans message
+  if (n.trim().length < 4) return 'Le nouveau code doit faire au moins 4 caractères.';
+  if (n !== k) return 'La confirmation ne correspond pas au nouveau code.';
+  return '';
+}
+function blockProblem() {
+  const d = valOf('b-debut'), f = valOf('b-fin');
+  if (!d || !ISO_OK(d)) return 'date';
+  if (f && (!ISO_OK(f) || f < d)) return 'fin';
+  return '';
+}
+function overrideProblem() {
+  const d = valOf('o-debut'), f = valOf('o-fin'), m = valOf('o-max').trim(), n = valOf('o-nom').trim(), e = valOf('o-email').trim();
+  if (!d || !ISO_OK(d)) return 'date';
+  if (f && (!ISO_OK(f) || f < d)) return 'fin';
+  if (!m && !n && !e) return 'vide';
+  if (m && (!/^\d+$/.test(m) || Number(m) > 1000)) return 'max';
+  if (e && !EMAIL_OK(e)) return 'email';
+  return '';
+}
+function setBtn(el, enabled) { if (el) { el.disabled = !enabled; el.setAttribute('aria-disabled', String(!enabled)); } }
+function updateFormButtons() {
+  if (state.view !== 'admin') return;
+  // « Enregistrer » enregistre tout le formulaire : actif si SA partie a changé et que le tout est valide
+  const formOk = !document.getElementById('s-nom') || !!readSettingsForm();
+  setBtn(document.querySelector('.btn-save-settings[data-part="resp"]'), !state.settingsSaving && respDirty() && formOk);
+  setBtn(document.querySelector('.btn-save-settings[data-part="jours"]'), !state.settingsSaving && joursDirty() && formOk);
+  setBtn(document.getElementById('btn-block'), !state.blockSaving && blockProblem() === '');
+  setBtn(document.getElementById('btn-override'), !state.overrideSaving && overrideProblem() === '');
+  const pb = codeFormProblem(), btn = document.getElementById('btn-code'), hint = document.getElementById('code-hint');
+  setBtn(btn, !state.codeChanging && pb === '');
+  if (btn) btn.innerHTML = state.codeChanging ? '<span class="spinner"></span> Enregistrement…' : ic('lock', 15) + ' Changer le code';
+  if (hint) { hint.textContent = pb.trim(); hint.hidden = !pb.trim(); }
+}
+// Afficher / masquer un code (bouton œil, utilisable au clavier : Tab puis Entrée ou Espace)
+function togglePw(id, btn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const show = el.type === 'password';
+  el.type = show ? 'text' : 'password';
+  btn.setAttribute('aria-pressed', String(show));
+  btn.setAttribute('aria-label', show ? 'Masquer le code' : 'Afficher le code');
+  btn.title = btn.getAttribute('aria-label');
+  btn.innerHTML = ic(show ? 'eyeOff' : 'eye', 17);
+}
+// Modifications non enregistrées : avertissement avant de quitter la page ou de changer de rubrique
+function hasUnsavedChanges() {
+  if (state.view !== 'admin' || !state.adminToken) return false;
+  if (respDirty() || joursDirty()) return true;
+  return ['c-current', 'c-new', 'c-confirm', 'b-debut', 'b-fin', 'b-motif', 'o-debut', 'o-fin', 'o-max', 'o-nom', 'o-email', 'o-motif']
+    .some(id => { const el = document.getElementById(id); return el && el.value !== el.defaultValue; });
+}
+window.addEventListener('beforeunload', e => { if (hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } });
+document.addEventListener('input', updateFormButtons);
+document.addEventListener('change', updateFormButtons);
 
 /* ===================== Indicatifs téléphoniques (formulaire de réservation) ===================== */
 // "ISO|indicatif|nom" — le Bénin est présélectionné ; pays proches et fréquents en tête de liste
