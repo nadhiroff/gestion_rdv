@@ -27,6 +27,7 @@ const waitFor = async (b, expr, ms = 6000) => { const t = Date.now(); while (Dat
     [va, vb, ad] = await Promise.all([launch('visiteurA'), launch('visiteurB'), launch('admin')]);
     await Promise.all([va.goto(SITE + '/'), vb.goto(SITE + '/'), ad.goto(SITE + '/admin')]);
     // Admin : connexion par le vrai formulaire (connexion automatique dès 8 caractères)
+    await waitFor(ad, `!!document.getElementById('admin-code')`); // la page vérifie d'abord la session
     await ad.eval(`const el=document.getElementById('admin-code'); el.value=${JSON.stringify(process.env.ADMIN_CODE_TEST)}; onLoginInput(el);`);
     ok((await waitFor(ad, `state.adminToken===true && state.stats`)) >= 0, 'admin connecté par le formulaire (navigateur 3)');
     const goMonth = `state.cursor={year:2028,month:4}; await loadMonth(); return true;`;

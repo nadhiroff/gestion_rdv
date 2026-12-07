@@ -67,13 +67,13 @@ const mailsTo = async (email) => {
 
     console.log('Civilité du responsable général dans « Responsable & capacité »');
     const st0 = (await A.call('GET', '/admin/settings')).j;
-    ok('responsable_civilite' in st0, `les réglages renvoient sa civilité (« ${st0.responsable_civilite} »)`);
+    ok(st0.general && st0.general.id, `les réglages renvoient la fiche du responsable par défaut (civilité « ${st0.general && st0.general.civilite} »)`);
     const gen0 = gen[0];
-    const autre = st0.responsable_civilite === 'Mme' ? 'M' : 'Mme';
-    const put = await A.call('PUT', '/admin/settings', { ...st0, responsable_civilite: autre });
+    const autre = st0.general.civilite === 'Mme' ? 'M' : 'Mme';
+    const put = await A.call('PUT', '/admin/settings', { ...st0, general: { ...st0.general, civilite: autre } });
     const [[gc]] = await db.query('SELECT civilite FROM responsables WHERE id = ?', [gen0.id]);
-    ok(put.s === 200 && gc.civilite === autre, `enregistrée sur la fiche du responsable général (${gc.civilite})`);
-    ok((await A.call('GET', '/admin/settings')).j.responsable_civilite === autre, 'relue dans les réglages');
+    ok(put.s === 200 && gc.civilite === autre, `enregistrée sur la fiche du responsable par défaut (${gc.civilite})`);
+    ok((await A.call('GET', '/admin/settings')).j.general.civilite === autre, 'relue dans les réglages');
     await db.query('UPDATE responsables SET civilite = ? WHERE id = ?', [gen0.civilite || null, gen0.id]); // remise à l'état d'origine
 
     console.log('Réglages indépendants : le client choisit son heure SANS séparation automatique');

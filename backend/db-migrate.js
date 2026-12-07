@@ -50,6 +50,28 @@ async function migrate(conn) {
       done.push(`${t}.civilite`);
     }
   }
+  // 4 quater. Prénom du responsable (nom et prénom séparés) + responsable par défaut désigné par son identifiant
+  if (!(await columnExists(conn, 'responsables', 'prenom'))) {
+    await conn.query('ALTER TABLE responsables ADD COLUMN prenom VARCHAR(120) NULL AFTER id');
+    done.push('responsables.prenom');
+  }
+  if (!(await columnExists(conn, 'settings', 'responsable_id'))) {
+    await conn.query('ALTER TABLE settings ADD COLUMN responsable_id INT NULL');
+    done.push('settings.responsable_id');
+  }
+  {
+    // Rattache le responsable par défaut existant (nom / email des Réglages) à sa fiche, créée si besoin
+    const [[st]] = await conn.query('SELECT responsable_id, responsable_nom, responsable_email FROM settings WHERE id = 1');
+    if (st && !st.responsable_id && (st.responsable_nom || st.responsable_email)) {
+      const e = String(st.responsable_email || '').trim().toLowerCase(), n = String(st.responsable_nom || '').trim();
+      const [[f]] = e ? await conn.query('SELECT id FROM responsables WHERE LOWER(email) = ? ORDER BY id LIMIT 1', [e])
+        : await conn.query('SELECT id FROM responsables WHERE nom = ? ORDER BY id LIMIT 1', [n]);
+      let id = f && f.id;
+      if (!id) id = (await conn.query('INSERT INTO responsables (nom, email, actif) VALUES (?, ?, TRUE)', [n || e, e]))[0].insertId;
+      await conn.query('UPDATE settings SET responsable_id = ? WHERE id = 1', [id]);
+      done.push('responsable par défaut rattaché à sa fiche');
+    }
+  }
   // 4 bis. Dernière activité réelle de l'admin : déconnexion automatique après 30 min d'inactivité
   if (!(await columnExists(conn, 'admin_sessions', 'last_active'))) {
     await conn.query('ALTER TABLE admin_sessions ADD COLUMN last_active DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');

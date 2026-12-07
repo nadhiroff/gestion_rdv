@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS settings (
 -- Responsables (pour gérer plusieurs responsables)
 CREATE TABLE IF NOT EXISTS responsables (
   id INT AUTO_INCREMENT PRIMARY KEY,
+  prenom VARCHAR(120) NULL,
   nom VARCHAR(255) NOT NULL,
   email VARCHAR(255) NOT NULL,
   civilite ENUM('M','Mme') NULL, -- Monsieur / Madame

@@ -343,6 +343,8 @@ function todayIso() {
 const CIVS = ['M', 'Mme'];
 const civAbbr = (c) => (c === 'M' ? 'M.' : c === 'Mme' ? 'Mme' : '');
 const withCiv = (c, nom) => [civAbbr(c), nom].filter(Boolean).join(' ');                   // « Mme Koné »
+const fullName = (r) => [r && r.prenom, r && r.nom].filter(Boolean).join(' ');             // « Aminata Koné »
+const respLabelOf = (r) => withCiv(r && r.civilite, fullName(r));                           // « Mme Aminata Koné »
 const salutation = (c, prenom, nom) => (c === 'M' ? `Monsieur ${nom}` : c === 'Mme' ? `Madame ${nom}` : prenom); // « Bonjour Madame Koné »
 function escHtml(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -440,23 +442,37 @@ async function ensureResponsable(conn, nom, email) {
   nom = String(nom || '').trim(); email = String(email || '').trim().toLowerCase();
   if (!nom && !email) return null;
   const [found] = await conn.query(
-    'SELECT id, nom, email, civilite, actif FROM responsables WHERE (? <> "" AND LOWER(email) = ?) OR (? = "" AND nom = ?) ORDER BY id LIMIT 1',
-    [email, email, email, nom]
+    'SELECT id, prenom, nom, email, civilite, actif FROM responsables WHERE (? <> "" AND LOWER(email) = ?) OR (? = "" AND (nom = ? OR CONCAT_WS(" ", prenom, nom) = ?)) ORDER BY id LIMIT 1',
+    [email, email, email, nom, nom]
   );
   if (found.length) return found[0];
   const [ins] = await conn.query('INSERT INTO responsables (nom, email, actif) VALUES (?, ?, TRUE)', [nom || email, email]);
   return { id: ins.insertId, nom: nom || email, email, actif: 1 };
 }
+// Responsable par défaut (Réglages) : désigné par settings.responsable_id
+async function defaultResponsable(conn, settings) {
+  if (settings.responsable_id) {
+    const [[r]] = await conn.query('SELECT id, prenom, nom, email, civilite, actif FROM responsables WHERE id = ?', [settings.responsable_id]);
+    if (r) return r;
+  }
+  return ensureResponsable(conn, settings.responsable_nom, settings.responsable_email);
+}
+// Recopie la fiche du responsable par défaut dans les Réglages (nom affiché + email des notifications)
+async function syncDefaultToSettings(conn, id) {
+  const [[r]] = await conn.query('SELECT id, prenom, nom, email FROM responsables WHERE id = ?', [id]);
+  if (!r) return;
+  await conn.query('UPDATE settings SET responsable_id = ?, responsable_nom = ?, responsable_email = ?, version = version + 1 WHERE id = 1', [r.id, fullName(r), r.email || '']);
+}
 // Responsables qui reçoivent ce jour-là : celui de la règle spéciale s'il y en a un, sinon tous les actifs
 // (à défaut : le responsable général des Réglages)
 async function responsablesForDate(conn, date, settings) {
   // label = nom affiché aux clients avec la civilité (« Mme Koné »)
-  const lab = (r) => (r ? [{ ...r, label: withCiv(r.civilite, r.nom) }] : []);
+  const lab = (r) => (r ? [{ ...r, label: respLabelOf(r) }] : []);
   const o = await getOverrideForDate(date, conn);
   if (o && (o.responsable_nom || o.responsable_email)) return lab(await ensureResponsable(conn, o.responsable_nom, o.responsable_email));
-  const [rows] = await conn.query('SELECT id, nom, email, civilite FROM responsables WHERE actif = TRUE ORDER BY id');
+  const [rows] = await conn.query('SELECT id, prenom, nom, email, civilite FROM responsables WHERE actif = TRUE ORDER BY id');
   if (rows.length) return rows.map((r) => lab(r)[0]);
-  return lab(await ensureResponsable(conn, settings.responsable_nom, settings.responsable_email));
+  return lab(await defaultResponsable(conn, settings));
 }
 // Minutes à partir desquelles un créneau est encore réservable (aujourd'hui : maintenant, heure du Bénin)
 // Aujourd'hui, horaires des créneaux actifs : l'heure du dernier créneau est passée => journée terminée
@@ -637,7 +653,7 @@ async function computeMonth(y, m) {
       ]);
       actifs = tous.filter((r) => r.actif);
       if (!actifs.length && (settings.responsable_nom || settings.responsable_email)) {
-        const g = tous.find((r) => (settings.responsable_email && r.email && r.email.toLowerCase() === settings.responsable_email.toLowerCase()) || r.nom === settings.responsable_nom);
+        const g = tous.find((r) => r.id === settings.responsable_id) || tous.find((r) => (settings.responsable_email && r.email && r.email.toLowerCase() === settings.responsable_email.toLowerCase()) || r.nom === settings.responsable_nom);
         actifs = [g || { id: -1, nom: settings.responsable_nom }];
       }
     }
@@ -811,7 +827,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
           if (e.code === 'ER_DUP_ENTRY') return res.status(409).json({ code: 'CRENEAU_PRIS', error: `Ce créneau (${heure}) vient d'être réservé. Choisissez un autre horaire.` });
           throw e;
         }
-        if (respId) [[assigned]] = await conn.query('SELECT nom, email, civilite FROM responsables WHERE id = ?', [respId]);
+        if (respId) [[assigned]] = await conn.query('SELECT prenom, nom, email, civilite FROM responsables WHERE id = ?', [respId]);
         heureChoisie = heure;
         return true;
     });
@@ -824,7 +840,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     const h = { nom: escHtml(nom), prenom: escHtml(prenom), tel: escHtml(tel), email: escHtml(email) };
     const client = withCiv(civilite, `${prenom} ${nom}`);             // « Mme Aïcha Koné »
     const bonjour = salutation(civilite, prenom, nom);                // « Madame Koné »
-    const respLabel = assigned ? withCiv(assigned.civilite, assigned.nom) : '';
+    const respLabel = assigned ? respLabelOf(assigned) : '';
 
     // Email automatique au responsable : celui attribué au créneau, sinon celui du jour (règle spéciale), sinon le général
     const notifEmail = (assigned && assigned.email) || eff.responsable_email;
@@ -833,7 +849,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     if (notifEmail) {
       const htmlContent = htmlTemplate('Nouvelle demande de rendez-vous', `
         <h2>🔔 Nouvelle demande de rendez-vous</h2>
-        ${assigned ? `<p>Bonjour <strong>${escHtml(salutation(assigned.civilite, assigned.nom, assigned.nom))}</strong>,</p>` : ''}
+        ${assigned ? `<p>Bonjour <strong>${escHtml(salutation(assigned.civilite, fullName(assigned), assigned.nom))}</strong>,</p>` : ''}
         <p>Une nouvelle demande de rendez-vous a été enregistrée et nécessite votre attention.</p>
         <div class="info-box">
           <div class="info-row"><span class="info-label">Date :</span><span class="info-value"><strong>${quand}</strong></span></div>${assigned ? `<div class="info-row"><span class="info-label">Responsable :</span><span class="info-value">${escHtml(respLabel)}</span></div>` : ''}
@@ -847,7 +863,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
         notifEmail,
         `Nouvelle demande de rendez-vous - ${quand}`,
         htmlContent,
-        `${assigned ? `Bonjour ${salutation(assigned.civilite, assigned.nom, assigned.nom)},\n\n` : ''}Une nouvelle demande a été enregistrée.\n\nDate : ${quand}${assigned ? `\nResponsable : ${respLabel}` : ''}\nClient : ${client}\nTéléphone : ${tel}\nEmail : ${email}\n\nAccepter ou refuser cette demande : ${adminBookingUrl(req, result.insertId)}`
+        `${assigned ? `Bonjour ${salutation(assigned.civilite, fullName(assigned), assigned.nom)},\n\n` : ''}Une nouvelle demande a été enregistrée.\n\nDate : ${quand}${assigned ? `\nResponsable : ${respLabel}` : ''}\nClient : ${client}\nTéléphone : ${tel}\nEmail : ${email}\n\nAccepter ou refuser cette demande : ${adminBookingUrl(req, result.insertId)}`
       ) };
     } else {
       console.warn(`Aucun email responsable configuré pour le ${dateLabel} (ni surcharge ni réglage global) : notification non envoyée.`);
@@ -932,40 +948,68 @@ app.post('/api/admin/logout', asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// Fiche du responsable général (même règle de correspondance que la liste des responsables)
-async function generalResponsable(s) {
-  const e = (s.responsable_email || '').toLowerCase();
-  if (!e && !s.responsable_nom) return null;
-  const [[r]] = e
-    ? await pool.query('SELECT id, civilite FROM responsables WHERE LOWER(email) = ? ORDER BY id LIMIT 1', [e])
-    : await pool.query('SELECT id, civilite FROM responsables WHERE nom = ? ORDER BY id LIMIT 1', [s.responsable_nom]);
-  return r || null;
-}
+// Réglages généraux. Le « responsable par défaut » est une fiche de la liste des responsables
+// (settings.responsable_id) : le modifier ici modifie sa fiche, et inversement.
 app.get('/api/admin/settings', asyncHandler(async (req, res) => {
   const s = await getSettings();
   delete s.admin_code_hash;
-  const g = await generalResponsable(s);
-  res.json({ ...s, responsable_civilite: (g && g.civilite) || '' });
+  const g = (s.responsable_id || s.responsable_nom || s.responsable_email) ? await defaultResponsable(pool, s) : null;
+  if (g && g.id !== s.responsable_id) await pool.query('UPDATE settings SET responsable_id = ? WHERE id = 1', [g.id]);
+  res.json({ ...s, responsable_id: g ? g.id : null,
+    general: g ? { id: g.id, civilite: g.civilite || '', prenom: g.prenom || '', nom: g.nom || '', email: g.email || '' } : null });
 }));
 
 app.put('/api/admin/settings', asyncHandler(async (req, res) => {
-  const v = V.validateSettings(req.body);
+  const body = req.body || {};
+  const version = Number(body.version);
+  if (!Number.isInteger(version)) return res.status(400).json({ error: 'Version manquante : rechargez la page.' });
+  // Responsable par défaut (nouvelle page) : civilité, prénom, nom, email de sa fiche
+  let gen = null;
+  if (body.general && typeof body.general === 'object') {
+    const gid = V.validId(body.general.id);
+    const vr = validResp(body.general, !gid);
+    if (vr.error) return res.status(400).json({ error: vr.error });
+    gen = { id: gid, ...vr.value };
+  }
+  const v = V.validateSettings(gen ? { ...body, responsable_nom: fullName(gen), responsable_email: gen.email } : body);
   if (!v.ok) return res.status(400).json({ error: v.error });
   const { responsable_nom, responsable_email, max_par_jour, jours_fermes } = v.value;
-  const version = Number(req.body.version);
-  if (!Number.isInteger(version)) return res.status(400).json({ error: 'Version manquante : rechargez la page.' });
-  const [r] = await pool.query(
-    'UPDATE settings SET responsable_nom=?, responsable_email=?, max_par_jour=?, jours_fermes=?, version = version + 1 WHERE id=1 AND version = ?',
-    [responsable_nom, responsable_email, max_par_jour, jours_fermes, version]
-  );
-  if (!r.affectedRows) return res.status(409).json({ code: 'VERSION', error: 'Ces réglages viennent d’être modifiés par un autre administrateur. La page a été mise à jour : vérifiez puis recommencez.' });
-  // Civilité du responsable général : enregistrée sur sa fiche (la même que dans « Responsables »)
-  const civ = String(req.body.responsable_civilite ?? '').trim();
-  if (CIVS.includes(civ) && (responsable_nom || responsable_email)) {
-    const g = await ensureResponsable(pool, responsable_nom, responsable_email);
-    if (g && g.civilite !== civ) { await pool.query('UPDATE responsables SET civilite = ?, version = version + 1 WHERE id = ?', [civ, g.id]); publish('admin', 'responsables'); }
-  }
-  publish('public', 'planning'); publish('admin', 'settings');
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[cur]] = await conn.query('SELECT version FROM settings WHERE id = 1 FOR UPDATE');
+    if (!cur || cur.version !== version) {
+      await conn.rollback();
+      return res.status(409).json({ code: 'VERSION', error: 'Ces réglages viennent d’être modifiés par un autre administrateur. La page a été mise à jour : vérifiez puis recommencez.' });
+    }
+    let respId = null;
+    if (gen) {
+      if (gen.id) {
+        const [[ex]] = await conn.query('SELECT id FROM responsables WHERE id = ?', [gen.id]);
+        if (ex) respId = ex.id;
+      }
+      if (!respId && gen.email) {
+        const [[byMail]] = await conn.query('SELECT id FROM responsables WHERE LOWER(email) = ? ORDER BY id LIMIT 1', [gen.email]);
+        if (byMail) respId = byMail.id;
+      }
+      if (gen.email) {
+        const [[dup]] = await conn.query('SELECT id FROM responsables WHERE LOWER(email) = ? AND id <> ?', [gen.email, respId || 0]);
+        if (dup) { await conn.rollback(); return res.status(409).json({ error: 'Un autre responsable utilise déjà cet email.' }); }
+      }
+      if (respId) {
+        await conn.query('UPDATE responsables SET prenom = ?, nom = ?, email = ?, civilite = COALESCE(?, civilite), actif = TRUE, version = version + 1 WHERE id = ?',
+          [gen.prenom, gen.nom, gen.email, gen.civilite, respId]);
+      } else {
+        respId = (await conn.query('INSERT INTO responsables (prenom, nom, email, civilite, actif) VALUES (?, ?, ?, ?, TRUE)', [gen.prenom, gen.nom, gen.email, gen.civilite]))[0].insertId;
+      }
+    }
+    await conn.query(
+      `UPDATE settings SET responsable_nom=?, responsable_email=?, max_par_jour=?, jours_fermes=?${gen ? ', responsable_id=?' : ''}, version = version + 1 WHERE id=1`,
+      [responsable_nom, responsable_email, max_par_jour, jours_fermes, ...(gen ? [respId] : [])]
+    );
+    await conn.commit();
+  } catch (e) { await conn.rollback().catch(() => {}); throw e; } finally { conn.release(); }
+  publish('public', 'planning'); publish('admin', 'settings'); publish('admin', 'responsables');
   res.json({ ok: true, ...v.value });
 }));
 
@@ -1107,11 +1151,9 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
     // Sinon l'email du client n'indique personne ET aucun conflit d'horaire n'est vérifié.
     if (!finalResponsableId) {
       const s = await getSettings();
-      if (s && (s.responsable_email || s.responsable_nom)) {
-        const [found] = await pool.query(
-          'SELECT id, nom, email FROM responsables WHERE (email <> "" AND email = ?) OR nom = ? ORDER BY (email = ?) DESC, id ASC LIMIT 1',
-          [s.responsable_email || '', s.responsable_nom || '', s.responsable_email || '']
-        );
+      if (s && (s.responsable_id || s.responsable_email || s.responsable_nom)) {
+        const dr = await defaultResponsable(pool, s);
+        const found = dr ? [dr] : [];
         if (found.length) {
           ({ id: finalResponsableId, nom: finalResponsableNom, email: finalResponsableEmail } = found[0]);
         } else if (s.responsable_nom) {
@@ -1183,9 +1225,9 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
   let responsableInfo = '';
   let responsableNom = '';
   if (status === 'accepted' && finalResponsableId) {
-    const [[resp]] = await pool.query('SELECT nom, email, civilite FROM responsables WHERE id = ?', [finalResponsableId]);
+    const [[resp]] = await pool.query('SELECT prenom, nom, email, civilite FROM responsables WHERE id = ?', [finalResponsableId]);
     if (resp) {
-      responsableNom = withCiv(resp.civilite, resp.nom);
+      responsableNom = respLabelOf(resp);
       responsableInfo = `<div class="info-row"><span class="info-label">Responsable :</span><span class="info-value">${escHtml(responsableNom)}</span></div>`;
     }
   }
@@ -1316,25 +1358,24 @@ app.get('/api/public/blocked-dates', asyncHandler(async (req, res) => {
 // ---------- Responsables (liste, ajout, modification, activation) ----------
 app.get('/api/admin/responsables', asyncHandler(async (req, res) => {
   const settings = await getSettings();
-  // Le responsable général des Réglages a toujours sa fiche
-  if (settings.responsable_nom || settings.responsable_email) await ensureResponsable(pool, settings.responsable_nom, settings.responsable_email);
-  const [rows] = await pool.query('SELECT id, nom, email, civilite, actif, version FROM responsables ORDER BY actif DESC, nom ASC');
+  // Le responsable par défaut des Réglages a toujours sa fiche
+  const def = (settings.responsable_id || settings.responsable_nom || settings.responsable_email) ? await defaultResponsable(pool, settings) : null;
+  const [rows] = await pool.query('SELECT id, prenom, nom, email, civilite, actif, version FROM responsables ORDER BY actif DESC, nom ASC, prenom ASC');
   const today = todayIso();
   const [n] = await pool.query("SELECT responsable_id, COUNT(*) n FROM bookings WHERE date >= ? AND status IN ('pending','accepted') GROUP BY responsable_id", [today]);
   const m = Object.fromEntries(n.map((x) => [x.responsable_id, Number(x.n)]));
-  // Responsable général des Réglages : sa suppression est bloquée tant qu'il n'est pas remplacé
-  const gEmail = (settings.responsable_email || '').toLowerCase();
-  const isGeneral = (r) => (gEmail ? (r.email || '').toLowerCase() === gEmail : !!settings.responsable_nom && r.nom === settings.responsable_nom);
-  res.json(rows.map((r) => ({ ...r, actif: !!r.actif, a_venir: m[r.id] || 0, general: isGeneral(r) })));
+  // Responsable par défaut : suppression et désactivation bloquées tant qu'il n'est pas remplacé
+  res.json(rows.map((r) => ({ ...r, actif: !!r.actif, a_venir: m[r.id] || 0, general: !!def && r.id === def.id, label: respLabelOf(r) })));
 }));
 // creation = true : la civilité est obligatoire (une fiche ancienne sans civilité reste modifiable)
 function validResp(b, creation) {
   const nom = String(b.nom ?? '').trim(), email = String(b.email ?? '').trim().toLowerCase();
-  const civilite = String(b.civilite ?? '').trim();
+  const civilite = String(b.civilite ?? '').trim(), prenom = String(b.prenom ?? '').trim();
   if (!nom || nom.length > 120) return { error: 'Nom du responsable obligatoire (120 caractères max).' };
+  if (prenom.length > 120) return { error: 'Prénom du responsable trop long (120 caractères max).' };
   if (email && (email.length > 190 || !V.EMAIL_RX.test(email))) return { error: 'Email du responsable invalide.' };
   if (civilite ? !CIVS.includes(civilite) : creation) return { error: 'Choisissez Monsieur ou Madame pour ce responsable.' };
-  return { value: { nom, email, civilite: civilite || null } };
+  return { value: { prenom: prenom || null, nom, email, civilite: civilite || null } };
 }
 app.post('/api/admin/responsables', asyncHandler(async (req, res) => {
   const v = validResp(req.body || {}, true);
@@ -1343,7 +1384,7 @@ app.post('/api/admin/responsables', asyncHandler(async (req, res) => {
     const [d] = await pool.query('SELECT id FROM responsables WHERE LOWER(email) = ?', [v.value.email]);
     if (d.length) return res.status(409).json({ error: 'Un responsable avec cet email existe déjà.' });
   }
-  const [r] = await pool.query('INSERT INTO responsables (nom, email, civilite, actif) VALUES (?, ?, ?, TRUE)', [v.value.nom, v.value.email, v.value.civilite]);
+  const [r] = await pool.query('INSERT INTO responsables (prenom, nom, email, civilite, actif) VALUES (?, ?, ?, ?, TRUE)', [v.value.prenom, v.value.nom, v.value.email, v.value.civilite]);
   publish('admin', 'responsables'); publish('public', 'planning');
   res.status(201).json({ id: r.insertId, ...v.value, actif: true, version: 1 });
 }));
@@ -1359,13 +1400,31 @@ app.put('/api/admin/responsables/:id', asyncHandler(async (req, res) => {
     const [d] = await pool.query('SELECT id FROM responsables WHERE LOWER(email) = ? AND id <> ?', [v.value.email, id]);
     if (d.length) return res.status(409).json({ error: 'Un autre responsable utilise déjà cet email.' });
   }
-  // Civilité absente de la requête (ex. bouton Activer/Désactiver d'une ancienne page) : on garde celle en base
-  const [r] = await pool.query('UPDATE responsables SET nom = ?, email = ?, civilite = IF(? = 1, ?, civilite), actif = ?, version = version + 1 WHERE id = ? AND version = ?',
-    [v.value.nom, v.value.email, 'civilite' in (req.body || {}) ? 1 : 0, v.value.civilite, actif, id, version]);
+  const settings = await getSettings();
+  const def = await defaultResponsable(pool, settings);
+  const isDefault = !!def && def.id === id;
+  if (isDefault && !actif) return res.status(409).json({ error: 'C’est le responsable par défaut : choisissez d’abord un autre responsable par défaut (étoile), puis désactivez-le.' });
+  // Civilité / prénom absents de la requête (ex. bouton Activer/Désactiver d'une ancienne page) : on garde ceux en base
+  const has = (k) => (k in (req.body || {}) ? 1 : 0);
+  const [r] = await pool.query('UPDATE responsables SET nom = ?, email = ?, civilite = IF(? = 1, ?, civilite), prenom = IF(? = 1, ?, prenom), actif = ?, version = version + 1 WHERE id = ? AND version = ?',
+    [v.value.nom, v.value.email, has('civilite'), v.value.civilite, has('prenom'), v.value.prenom, actif, id, version]);
   if (!r.affectedRows) return conflictOr404(res, 'responsables', id);
+  // Responsable par défaut modifié ici => les Réglages suivent (nom affiché, email des notifications)
+  if (isDefault) { await syncDefaultToSettings(pool, id); publish('admin', 'settings'); }
   const [[c]] = await pool.query("SELECT COUNT(*) n FROM bookings WHERE responsable_id = ? AND date >= ? AND status IN ('pending','accepted')", [id, todayIso()]);
   publish('admin', 'responsables'); publish('public', 'planning');
   res.json({ ok: true, warning: !actif && c.n ? `Ce responsable a encore ${c.n} rendez-vous à venir : ils sont conservés, pensez à les réattribuer si besoin.` : null });
+}));
+// Choisir le responsable par défaut directement depuis la liste (étoile) : les Réglages suivent
+app.post('/api/admin/responsables/:id/default', asyncHandler(async (req, res) => {
+  const id = V.validId(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Introuvable' });
+  const [[r]] = await pool.query('SELECT id, actif, email FROM responsables WHERE id = ?', [id]);
+  if (!r) return res.status(404).json({ error: 'Ce responsable n’existe plus.' });
+  if (!r.actif) return res.status(409).json({ error: 'Activez d’abord ce responsable pour en faire le responsable par défaut.' });
+  await syncDefaultToSettings(pool, id);
+  publish('admin', 'settings'); publish('admin', 'responsables'); publish('public', 'planning');
+  res.json({ ok: true, warning: r.email ? null : 'Ce responsable n’a pas d’email : personne ne sera prévenu des nouvelles demandes. Ajoutez-lui un email.' });
 }));
 // Suppression définitive d'un responsable.
 // Refusée s'il a encore des rendez-vous à venir, s'il est le responsable général des Réglages
@@ -1379,8 +1438,9 @@ app.delete('/api/admin/responsables/:id', asyncHandler(async (req, res) => {
   const email = (r.email || '').toLowerCase();
   const matches = (nom, mail) => (email && (mail || '').toLowerCase() === email) || (!mail && nom && nom === r.nom);
   const s = await getSettings();
-  if (matches(s.responsable_nom, s.responsable_email)) {
-    return res.status(409).json({ error: 'C’est le responsable général défini dans Réglages : changez-le d’abord là-bas, puis supprimez-le.' });
+  const def = await defaultResponsable(pool, s);
+  if (def ? def.id === id : matches(s.responsable_nom, s.responsable_email)) {
+    return res.status(409).json({ error: 'C’est le responsable par défaut (Réglages) : choisissez d’abord un autre responsable par défaut, puis supprimez-le.' });
   }
   const [ovs] = await pool.query('SELECT responsable_nom, responsable_email FROM date_overrides WHERE date_fin >= ?', [todayIso()]);
   if (ovs.some((o) => matches(o.responsable_nom, o.responsable_email))) {

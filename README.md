@@ -129,8 +129,18 @@ avec ses boutons Accepter / Refuser. Si le responsable n'est pas connecté, il t
 puis arrive directement sur la demande.
 
 Le **responsable** qui reçoit les emails est celui de la **règle spéciale** du jour s'il y en a
-une, sinon le **responsable général** (*Réglages généraux*). Le responsable général ne peut pas
-être supprimé (poubelle grisée) tant qu'il n'est pas remplacé dans *Réglages généraux*. **Si aucun email de responsable
+une, sinon le **responsable par défaut**.
+
+**Responsable par défaut** : c'est une fiche de la liste *Responsables* (civilité, prénom, nom, email),
+marquée d'une **étoile** ★ et du badge « Par défaut ». On le choisit de deux façons, toujours
+synchronisées :
+- dans *Créneaux & responsables*, en cliquant sur l'étoile d'un responsable actif ;
+- dans *Réglages généraux › Responsable & capacité*, avec la liste déroulante (ou « Nouveau
+  responsable… »). Les champs Civilité / Prénom / Nom / Email modifient directement sa fiche.
+
+Modifier sa fiche dans la liste met aussi à jour les Réglages, et inversement. Tant qu'il est le
+responsable par défaut, il ne peut être **ni désactivé ni supprimé** (boutons grisés) : choisissez
+d'abord un autre responsable par défaut. **Si aucun email de responsable
 n'est renseigné, personne n'est prévenu des nouvelles demandes.**
 
 ### 8. Accès à l'administration
