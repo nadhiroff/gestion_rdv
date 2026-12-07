@@ -7,6 +7,9 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const rateLimit = require('express-rate-limit');
 const V = require('./validate'); // validation des formulaires admin
+const helmet = require('helmet');
+const cookieParser = require('cookie-parser');
+const crypto = require('crypto');
 
 // Nettoie une variable d'environnement : enlève les espaces avant/après, et retire
 // des guillemets simples ou doubles si l'utilisateur les a mis autour de la valeur
@@ -30,7 +33,31 @@ const app = express();
 // X-Forwarded-Proto pour que req.protocol soit https et que le contrôle
 // same-origin CORS fonctionne sans rien configurer.
 app.set('trust proxy', 1);
-app.use(express.json());
+app.disable('x-powered-by');
+// En-têtes de sécurité. 'unsafe-inline' reste nécessaire pour les scripts : la page utilise
+// des gestionnaires onclick="…" dans le HTML (aucun script externe n'est autorisé).
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: true,
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrcAttr: ["'unsafe-inline'"],
+      styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+      imgSrc: ["'self'", 'data:'],
+      connectSrc: ["'self'", 'ws:', 'wss:'],
+      frameAncestors: ["'none'"],
+      formAction: ["'self'"],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      upgradeInsecureRequests: null,
+    },
+  },
+  crossOriginEmbedderPolicy: false,
+}));
+app.use(express.json({ limit: '20kb' })); // corps de requête limité (anti abus)
+app.use(cookieParser());
 
 // Empêche qu'une erreur dans une route async ne fasse planter tout le serveur :
 // chaque route est enveloppée, toute exception est transformée en réponse 500
@@ -43,17 +70,18 @@ function asyncHandler(fn) {
 process.on('unhandledRejection', (err) => {
   console.error('Rejet de promesse non géré (le serveur continue de tourner):', err);
 });
-const allowedOrigins = (process.env.FRONTEND_ORIGIN || '*')
+// Par défaut : uniquement le site lui-même (même origine). FRONTEND_ORIGIN ajoute d'autres origines
+// (ex. Live Server en développement). « * » n'est plus accepté : les cookies de session l'interdisent.
+const allowedOrigins = (process.env.FRONTEND_ORIGIN || '')
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);
 app.use(cors((req, callback) => {
-  if (allowedOrigins.includes('*')) return callback(null, { origin: '*' });
   const origin = req.header('Origin');
   // Toujours autoriser : requêtes sans origine (curl, Postman) et la page servie
   // par ce même serveur (ex: http://localhost:4000 -> http://localhost:4000/api).
   const sameOrigin = origin === `${req.protocol}://${req.get('host')}`;
-  if (!origin || sameOrigin || allowedOrigins.includes(origin)) return callback(null, { origin: true });
+  if (!origin || sameOrigin || allowedOrigins.includes(origin)) return callback(null, { origin: true, credentials: true });
   console.warn('Origine refusée par CORS:', origin, '(ajoutez-la à FRONTEND_ORIGIN dans .env)');
   callback(null, { origin: false });
 }));
@@ -165,24 +193,59 @@ async function verifySmtp() {
   }
 }
 
-// ---------- Auth admin (JWT) ----------
-function signAdminToken() {
-  return jwt.sign({ role: 'admin' }, process.env.JWT_SECRET, { expiresIn: '12h' });
+// ---------- Auth admin : cookie HttpOnly + session révocable + anti-CSRF ----------
+const SESSION_HOURS = 12;
+const SESSION_COOKIE = 'rdv_admin';
+const CSRF_COOKIE = 'rdv_csrf';
+const JWT_SECRET = process.env.JWT_SECRET || '';
+if (JWT_SECRET.length < 32) console.warn('ATTENTION : JWT_SECRET absent ou trop court (32 caractères minimum recommandés).');
+function cookieOpts(req, httpOnly) {
+  return { httpOnly, secure: req.secure, sameSite: 'strict', path: '/', maxAge: SESSION_HOURS * 3600 * 1000 };
 }
-function requireAdmin(req, res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token) return res.status(401).json({ error: 'Authentification requise' });
+async function createAdminSession(req, res) {
+  const jti = crypto.randomBytes(16).toString('hex');
+  const csrf = crypto.randomBytes(24).toString('hex');
+  await pool.query('INSERT INTO admin_sessions (jti, expires_at, ip) VALUES (?, NOW() + INTERVAL ? HOUR, ?)', [jti, SESSION_HOURS, req.ip]);
+  const token = jwt.sign({ role: 'admin', jti, csrf }, JWT_SECRET, { algorithm: 'HS256', expiresIn: `${SESSION_HOURS}h` });
+  res.cookie(SESSION_COOKIE, token, cookieOpts(req, true));
+  res.cookie(CSRF_COOKIE, csrf, cookieOpts(req, false)); // lisible par la page, renvoyé dans X-CSRF-Token
+  pool.query('DELETE FROM admin_sessions WHERE expires_at < NOW() - INTERVAL 1 DAY').catch(() => {});
+  return jti;
+}
+// Vérifie le cookie de session ; renvoie la charge utile ou null
+async function readAdminSession(req) {
+  const token = req.cookies && req.cookies[SESSION_COOKIE];
+  if (!token) return null;
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
-    if (payload.role !== 'admin') throw new Error('role');
+    const p = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }); // « none » et autres algorithmes refusés
+    if (p.role !== 'admin' || !p.jti) return null;
+    const [[row]] = await pool.query('SELECT revoked FROM admin_sessions WHERE jti = ? AND expires_at > NOW()', [p.jti]);
+    if (!row || row.revoked) return null;
+    return p;
+  } catch (e) { return null; }
+}
+async function requireAdmin(req, res, next) {
+  try {
+    const p = await readAdminSession(req);
+    if (!p) return res.status(401).json({ error: 'Session expirée ou invalide, reconnectez-vous' });
+    // Anti-CSRF (double soumission) : toute requête qui modifie quelque chose doit renvoyer le jeton
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const h = String(req.get('X-CSRF-Token') || '');
+      if (!h || h !== p.csrf || h !== (req.cookies[CSRF_COOKIE] || '')) return res.status(403).json({ error: 'Requête refusée (protection CSRF). Rechargez la page.' });
+    }
+    req.admin = p;
     next();
-  } catch (e) {
-    return res.status(401).json({ error: 'Session invalide, reconnectez-vous' });
-  }
+  } catch (e) { next(e); }
 }
 
-const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: { error: 'Trop de tentatives, réessayez plus tard' } });
+// 10 codes erronés / 15 min / adresse IP (les connexions réussies ne comptent pas)
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 10, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false,
+  handler: (req, res) => {
+    console.warn(`[sécurité] connexion admin bloquée 15 min pour ${req.ip} (trop d'échecs)`);
+    res.status(429).json({ error: 'Trop de tentatives : réessayez dans 15 minutes.' });
+  },
+});
 const bookingLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 20, message: { error: 'Trop de demandes, réessayez plus tard' } });
 
 // ---------- Helpers ----------
@@ -222,6 +285,17 @@ function addMinutes(hhmm, minutes) {
   const [h, m] = String(hhmm).split(':').map(Number);
   const t = h * 60 + m + Number(minutes);
   return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}:00`;
+}
+// Verrou MySQL unique pour TOUTES les écritures qui touchent aux places et aux horaires
+// (réservation, acceptation, rétablissement) : elles passent l'une après l'autre.
+const BOOKING_LOCK = 'rdv_booking';
+async function withBookingLock(fn) {
+  const conn = await pool.getConnection();
+  try {
+    const [[{ ok }]] = await conn.query('SELECT GET_LOCK(?, 10) AS ok', [BOOKING_LOCK]);
+    if (ok !== 1) { const e = new Error('Serveur occupé, réessayez dans un instant.'); e.status = 503; throw e; }
+    try { return await fn(conn); } finally { await conn.query('SELECT RELEASE_LOCK(?)', [BOOKING_LOCK]); }
+  } finally { conn.release(); }
 }
 // Nombre de demandes qui occupent une place ce jour-là (en attente + acceptées).
 // Une demande refusée ou annulée par le client libère sa place.
@@ -531,17 +605,38 @@ app.post('/api/admin/login', loginLimiter, async (req, res) => {
     if (!code) return res.status(400).json({ error: 'Code requis' });
     const settings = await getSettings();
     if (!settings) return res.status(500).json({ error: 'Table settings vide : rejouez backend/db/schema.sql' });
+    if (code.length > 128) return res.status(400).json({ error: 'Code incorrect' });
     const ok = settings.admin_code_hash && (await bcrypt.compare(code, settings.admin_code_hash));
-    if (!ok) return res.status(401).json({ error: 'Code incorrect' });
-    res.json({ token: signAdminToken() });
+    if (!ok) {
+      console.warn(`[sécurité] code admin erroné depuis ${req.ip}`);
+      return res.status(401).json({ error: 'Code incorrect' });
+    }
+    await createAdminSession(req, res);
+    console.log(`[sécurité] connexion admin réussie depuis ${req.ip}`);
+    res.json({ ok: true });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
 
+// Session en cours ? (la page ne peut pas lire le cookie HttpOnly)
+app.get('/api/admin/session', asyncHandler(async (req, res) => {
+  const p = await readAdminSession(req);
+  if (!p) return res.status(401).json({ error: 'Non connecté' });
+  res.json({ ok: true });
+}));
+
 // ---------- Routes admin (protégées) ----------
 app.use('/api/admin', requireAdmin);
+
+// Déconnexion : la session est révoquée côté serveur (le cookie seul ne suffit plus)
+app.post('/api/admin/logout', asyncHandler(async (req, res) => {
+  await pool.query('UPDATE admin_sessions SET revoked = 1 WHERE jti = ?', [req.admin.jti]);
+  res.clearCookie(SESSION_COOKIE, { path: '/' });
+  res.clearCookie(CSRF_COOKIE, { path: '/' });
+  res.json({ ok: true });
+}));
 
 app.get('/api/admin/settings', asyncHandler(async (req, res) => {
   const s = await getSettings();
@@ -568,9 +663,14 @@ app.post('/api/admin/change-code', asyncHandler(async (req, res) => {
   if (!currentCode || !(s.admin_code_hash && (await bcrypt.compare(currentCode, s.admin_code_hash)))) {
     return res.status(400).json({ error: 'Code actuel incorrect' });
   }
-  if (newCode.length < 4) return res.status(400).json({ error: 'Nouveau code trop court (4 caractères min)' });
-  const hash = await bcrypt.hash(newCode, 10);
+  if (newCode.length < 8) return res.status(400).json({ error: 'Nouveau code trop court (8 caractères minimum)' });
+  if (newCode.length > 128) return res.status(400).json({ error: 'Nouveau code trop long (128 caractères maximum)' });
+  const hash = await bcrypt.hash(newCode, 12);
   await pool.query('UPDATE settings SET admin_code_hash=? WHERE id=1', [hash]);
+  // Toutes les AUTRES sessions admin sont déconnectées
+  await pool.query('UPDATE admin_sessions SET revoked = 1 WHERE jti <> ?', [req.admin.jti]);
+  console.log(`[sécurité] code admin modifié depuis ${req.ip} : autres sessions déconnectées`);
+  if (typeof onAdminCodeChanged === 'function') onAdminCodeChanged(req.admin.jti);
   res.json({ ok: true });
 }));
 
@@ -714,13 +814,19 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
       }
     }
     
+    // Zone critique sous verrou : deux acceptations simultanées ne peuvent plus créer de chevauchement
+    const conflit = await withBookingLock(async (conn) => {
+    if (booking.status === 'rejected') { // ré-acceptation : place encore libre ?
+      const effR = effectiveForDate(await getSettings(), await getOverrideForDate(booking.date));
+      if ((await countTaken(conn, booking.date)) >= effR.max) return 'Journée complète : impossible de ré-accepter cette demande sans dépasser le maximum.';
+    }
     // Vérification des conflits d'agenda pour le même responsable
     if (finalResponsableId) {
       // Chevauchement : un rendez-vous existant commence avant notre fin ET finit après notre début
       const debutStr = `${String(heure_debut).slice(0, 5)}:00`;
       const finStr = addMinutes(String(heure_debut).slice(0, 5), duree);
-      const [conflicts] = await pool.query(
-        `SELECT * FROM bookings 
+      const [conflicts] = await conn.query(
+        `SELECT id FROM bookings 
          WHERE id != ? 
          AND date = ? 
          AND status = 'accepted'
@@ -732,17 +838,17 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
         [req.params.id, booking.date, finalResponsableId, finStr, debutStr]
       );
       
-      if (conflicts.length > 0) {
-        return res.status(409).json({ 
-          error: 'Conflit d\'agenda détecté : ce responsable a déjà un rendez-vous sur ce créneau' 
-        });
-      }
+      if (conflicts.length > 0) return 'Conflit d\'agenda détecté : ce responsable a déjà un rendez-vous sur ce créneau';
     }
-    
-    await pool.query(
-      'UPDATE bookings SET status = ?, heure_debut = ?, duree = ?, responsable_id = ? WHERE id = ?',
+    // Mise à jour conditionnelle : la demande ne doit pas avoir été annulée entre-temps
+    const [upd] = await conn.query(
+      "UPDATE bookings SET status = ?, heure_debut = ?, duree = ?, responsable_id = ? WHERE id = ? AND status IN ('pending','rejected','accepted')",
       [status, heure_debut, duree, finalResponsableId, req.params.id]
     );
+    if (upd.affectedRows === 0) return 'Cette demande vient d\'être annulée par le client.';
+    return null;
+    });
+    if (conflit) return res.status(409).json({ error: conflit });
   } else {
     await pool.query('UPDATE bookings SET status = ? WHERE id = ?', [status, req.params.id]);
   }
@@ -1123,8 +1229,12 @@ app.get('/annuler/:token', (req, res) => res.sendFile(require('path').join(FRONT
 // Middleware d'erreur global : capte tout ce qui n'a pas été géré plus haut
 // et répond proprement au lieu de laisser la requête planter le serveur.
 app.use((err, req, res, next) => {
-  console.error('Erreur non gérée sur', req.method, req.path, ':', err.message);
   if (res.headersSent) return next(err);
+  // Erreurs « normales » : réponse claire, sans détail technique
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Requête invalide.' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Requête trop volumineuse.' });
+  if (err.status === 503) return res.status(503).json({ error: err.message });
+  console.error('Erreur non gérée sur', req.method, req.path, ':', err.message);
   res.status(500).json({ error: 'Erreur serveur' });
 });
 

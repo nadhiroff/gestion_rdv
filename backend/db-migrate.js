@@ -34,6 +34,16 @@ async function migrate(conn) {
     done.push('cancelled_at');
   }
 
+  // 4. Sessions admin (cookie) : permet de déconnecter une session ou toutes (changement de code)
+  await conn.query(`CREATE TABLE IF NOT EXISTS admin_sessions (
+    jti CHAR(32) PRIMARY KEY,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at DATETIME NOT NULL,
+    revoked TINYINT(1) NOT NULL DEFAULT 0,
+    ip VARCHAR(64) NULL,
+    INDEX idx_expires (expires_at)
+  )`);
+
   if (done.length) console.log('Base de données : migration appliquée (' + done.join(', ') + ').');
 }
 

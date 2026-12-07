@@ -444,6 +444,16 @@
   .pw-eye:hover { background: var(--accent-soft); color: var(--accent); }
   .pw-eye:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .btn:disabled, .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; box-shadow: none; transform: none; }
+  /* Pas de « clignotement » : les animations d'apparition ne jouent qu'au premier affichage */
+  html.settled .page, html.settled .panel, html.settled .login-overlay, html.settled .confirm-icon { animation: none; }
+  .modal-overlay.no-anim, .modal-overlay.no-anim .modal-box { animation: none; }
+  /* Bouton de connexion animé */
+  .login-btn { transition: background .25s, transform .15s; }
+  .login-btn.checking { background: linear-gradient(135deg, var(--accent), var(--accent-light)); }
+  .login-btn.checking .spinner { width: 16px; height: 16px; border-width: 2.5px; }
+  .login-btn.success { background: linear-gradient(135deg, var(--success), #2FD180) !important; opacity: 1 !important; animation: popIn .35s cubic-bezier(.2,.9,.3,1.3); }
+  .login-box.shake { animation: shake .4s ease; }
+  @keyframes shake { 0%,100% { transform: translateX(0); } 20%,60% { transform: translateX(-8px); } 40%,80% { transform: translateX(8px); } }
   .legal-box { max-width: 680px; }
   .legal-body { max-height: min(70vh, 640px); overflow-y: auto; font-size: 0.88rem; line-height: 1.6; color: var(--ink); }
   .legal-body h4 { font-family: 'Space Grotesk', sans-serif; font-size: 0.95rem; margin: 18px 0 6px; color: var(--accent-dark); }
@@ -564,7 +574,8 @@ const state = {
   form: { nom: '', prenom: '', tel: '', telCc: 'BJ', email: '' },
   formError: '',
   submitting: false,
-  adminToken: localStorage.getItem('rdv_admin_token') || null,
+  adminToken: null, // true quand la session admin (cookie HttpOnly) est valide — aucun jeton côté JS
+  loginPhase: 'idle', // 'idle' | 'checking' | 'success' | 'error' (animation du bouton de connexion)
   adminLoginError: '',
   adminLoggingIn: false,
   adminSettings: null,
@@ -647,7 +658,7 @@ function renderConfirmDialogModal() {
   const c = state.confirmDialog;
   if (!c) return '';
   return `
-    <div class="modal-overlay" onclick="if(event.target===this) closeConfirmDialog()">
+    <div class="modal-overlay" data-m="confirm" onclick="if(event.target===this) closeConfirmDialog()">
       <div class="modal-box confirm-modal">
         <div class="modal-body">
           <div class="confirm-modal-icon ${c.danger ? 'danger' : 'neutral'}">${ic(c.icon || (c.danger ? 'trash' : 'logout'), 25)}</div>
@@ -662,19 +673,25 @@ function renderConfirmDialogModal() {
     </div>`;
 }
 
+function readCookie(name) {
+  const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+  return m ? decodeURIComponent(m[1]) : '';
+}
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
-  if (state.adminToken && path.startsWith('/admin')) headers['Authorization'] = 'Bearer ' + state.adminToken;
+  const method = (opts.method || 'GET').toUpperCase();
+  if (method !== 'GET' && path.startsWith('/admin')) headers['X-CSRF-Token'] = readCookie('rdv_csrf'); // anti-CSRF
   let res;
   try {
-    res = await fetch(API + path, { ...opts, headers });
+    res = await fetch(API + path, { ...opts, headers, credentials: 'include' }); // cookie de session HttpOnly
   } catch (e) {
-    throw new Error("Impossible de joindre le serveur. Vérifiez qu'il est bien démarré.");
+    throw new Error("Impossible de joindre le serveur. Vérifiez votre connexion internet.");
   }
-  if (res.status === 401 && path.startsWith('/admin')) {
-    state.adminToken = null;
-    localStorage.removeItem('rdv_admin_token');
+  const quiet = path === '/admin/login' || path === '/admin/session';
+  if (res.status === 401 && path.startsWith('/admin') && !quiet && state.adminToken) {
+    state.adminToken = null; state.adminSettings = null;
     render();
+    showToast('error', 'Votre session a expiré ou a été fermée : reconnectez-vous.');
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Erreur');
@@ -748,20 +765,48 @@ async function submitBooking() {
 }
 
 /* ===================== Admin : auth ===================== */
+let lastLoginTry = '';
 async function adminLogin(code) {
-  state.adminLoggingIn = true; render();
+  code = String(code || '');
+  if (!code || state.loginPhase === 'checking' || state.loginPhase === 'success') return;
+  lastLoginTry = code;
+  setLoginPhase('checking');
   try {
-    const { token } = await api('/admin/login', { method: 'POST', body: JSON.stringify({ code }) });
-    state.adminToken = token;
-    localStorage.setItem('rdv_admin_token', token);
+    await api('/admin/login', { method: 'POST', body: JSON.stringify({ code }) });
     state.adminLoginError = '';
+    setLoginPhase('success');
+    await new Promise(r => setTimeout(r, 650)); // laisse voir la coche verte
+    state.adminToken = true;
+    state.loginPhase = 'idle';
     await loadAdminData();
     showToast('success', 'Connexion réussie. Bienvenue !');
   } catch (e) {
     state.adminLoginError = e.message;
-  } finally {
-    state.adminLoggingIn = false; render();
+    setLoginPhase('error');
+    const el = document.getElementById('admin-code');
+    if (el) { el.value = ''; el.focus(); }
   }
+}
+// Met à jour uniquement le bouton et le message (pas de redessin complet = pas de clignotement)
+function setLoginPhase(phase) {
+  state.loginPhase = phase;
+  const btn = document.getElementById('login-btn'), box = document.querySelector('.login-box'), msg = document.getElementById('login-msg');
+  if (!btn) return render();
+  btn.className = 'btn btn-primary btn-block login-btn ' + phase;
+  btn.disabled = phase === 'checking' || phase === 'success';
+  btn.innerHTML = phase === 'checking' ? '<span class="spinner"></span> Vérification…'
+    : phase === 'success' ? ic('check', 18) + ' Connecté'
+    : ic('lock', 16) + ' Se connecter';
+  if (msg) { msg.hidden = phase !== 'error'; msg.innerHTML = phase === 'error' ? ic('ban', 15) + esc(state.adminLoginError) : ''; }
+  if (box && phase === 'error') { box.classList.remove('shake'); void box.offsetWidth; box.classList.add('shake'); }
+}
+// Connexion automatique : dès que le code fait au moins 8 caractères et que la saisie marque une pause
+let loginTimer = null;
+function onLoginInput(el) {
+  clearTimeout(loginTimer);
+  if (state.loginPhase === 'error') setLoginPhase('idle');
+  const v = el.value;
+  if (v.length >= 8 && v !== lastLoginTry) loginTimer = setTimeout(() => adminLogin(v), 450);
 }
 function adminLogout() {
   showConfirmDialog({
@@ -769,10 +814,11 @@ function adminLogout() {
     message: "Vous devrez ressaisir le code admin pour revenir dans l'espace d'administration.",
     confirmLabel: 'Se déconnecter',
     danger: false,
-    onConfirm: () => {
+    onConfirm: async () => {
+      try { await api('/admin/logout', { method: 'POST', body: '{}' }); } catch (e) { /* session déjà fermée */ }
       state.adminToken = null;
-      localStorage.removeItem('rdv_admin_token');
       state.adminSettings = null;
+      lastLoginTry = '';
       render();
       showToast('success', 'Déconnexion réussie. À bientôt !');
     },
@@ -1284,6 +1330,10 @@ function render() {
     </footer>
   `;
   attachFormListeners();
+  // Plus d'animation d'apparition après le 1er affichage (sinon tout « clignote » à chaque clic)
+  requestAnimationFrame(() => document.documentElement.classList.add('settled'));
+  document.querySelectorAll('#app .modal-overlay[data-m]').forEach(m => { if (openModals.has(m.dataset.m)) m.classList.add('no-anim'); });
+  openModals = new Set([...document.querySelectorAll('#app .modal-overlay[data-m]')].map(m => m.dataset.m));
   if (state.slotForm.bookingId && document.getElementById('slot-form-container')) renderSlotForm(); // garde le formulaire ouvert
   updatePendingIndicators();
   updateFormButtons();
@@ -1438,7 +1488,7 @@ function renderBookingModal() {
   if (state.confirmed) {
     const c = state.confirmed;
     return `
-      <div class="modal-overlay" onclick="if(event.target===this) closeBookingModal()">
+      <div class="modal-overlay" data-m="booking-ok" onclick="if(event.target===this) closeBookingModal()">
         <div class="modal-box">
           <div class="modal-body confirm-box">
             <div class="confirm-icon">${ic('check', 28)}</div>
@@ -1461,7 +1511,7 @@ function renderBookingModal() {
       </div>`;
   }
   return `
-    <div class="modal-overlay" onclick="if(event.target===this) closeBookingModal()">
+    <div class="modal-overlay" data-m="booking" onclick="if(event.target===this) closeBookingModal()">
       <div class="modal-box">
         <div class="modal-head">
           <div>
@@ -1503,11 +1553,12 @@ function renderAdmin() {
           <div class="login-ic">${ic('lock', 24)}</div>
           <h3 class="display" style="margin:0 0 4px">Accès administrateur</h3>
           <p class="sub" style="color:var(--ink-soft);font-size:0.85rem;margin-bottom:18px">Entrez votre code d'accès pour continuer</p>
-          <div class="field"><input id="admin-code" type="password" placeholder="••••" maxlength="24" /></div>
-          ${state.adminLoginError ? `<div class="msg error" style="justify-content:center">${ic('ban',15)}${state.adminLoginError}</div>` : ''}
-          <button class="btn btn-primary btn-block" style="margin-top:14px" onclick="doAdminLogin()" ${state.adminLoggingIn ? 'disabled' : ''}>
-            ${state.adminLoggingIn ? '<span class="spinner"></span> Connexion…' : ic('lock',16) + ' Se connecter'}
+          <div class="field"><input id="admin-code" type="password" placeholder="••••••••" maxlength="128" autocomplete="current-password" oninput="onLoginInput(this)" onkeydown="if(event.key==='Enter'){event.preventDefault();doAdminLogin();}" aria-label="Code d'accès" /></div>
+          <div class="msg error" id="login-msg" style="justify-content:center" ${state.loginPhase === 'error' ? '' : 'hidden'}>${state.loginPhase === 'error' ? ic('ban',15) + esc(state.adminLoginError) : ''}</div>
+          <button id="login-btn" class="btn btn-primary btn-block login-btn ${state.loginPhase}" style="margin-top:14px" onclick="doAdminLogin()" ${state.loginPhase === 'checking' || state.loginPhase === 'success' ? 'disabled' : ''}>
+            ${state.loginPhase === 'checking' ? '<span class="spinner"></span> Vérification…' : state.loginPhase === 'success' ? ic('check',18) + ' Connecté' : ic('lock',16) + ' Se connecter'}
           </button>
+          <p class="hint" style="justify-content:center;margin-top:10px">La connexion se lance toute seule dès que le code est complet (ou touche Entrée).</p>
         </div>
       </div>
       <div class="page">${renderCalendar(state.monthData, 'client')}</div>
@@ -1615,7 +1666,7 @@ function renderAdmin() {
           <p class="hint" style="margin:0 0 10px">Changez le code qui protège cet espace. Le code actuel est demandé par sécurité.</p>
           <div class="row2">
             <div class="field" style="margin-bottom:8px"><label for="c-current">Code actuel</label><div class="pw-wrap"><input id="c-current" type="password" autocomplete="current-password" /><button type="button" class="pw-eye" onclick="togglePw('c-current', this)" aria-label="Afficher le code" title="Afficher le code" aria-pressed="false" aria-controls="c-current">${ic('eye', 17)}</button></div></div>
-            <div class="field" style="margin-bottom:8px"><label for="c-new">Nouveau code</label><div class="pw-wrap"><input id="c-new" type="password" autocomplete="new-password" placeholder="4 caractères min." /><button type="button" class="pw-eye" onclick="togglePw('c-new', this)" aria-label="Afficher le code" title="Afficher le code" aria-pressed="false" aria-controls="c-new">${ic('eye', 17)}</button></div></div>
+            <div class="field" style="margin-bottom:8px"><label for="c-new">Nouveau code</label><div class="pw-wrap"><input id="c-new" type="password" autocomplete="new-password" placeholder="8 caractères min." /><button type="button" class="pw-eye" onclick="togglePw('c-new', this)" aria-label="Afficher le code" title="Afficher le code" aria-pressed="false" aria-controls="c-new">${ic('eye', 17)}</button></div></div>
           </div>
           <div class="field" style="margin-bottom:10px"><label for="c-confirm">Confirmer le nouveau code</label><div class="pw-wrap"><input id="c-confirm" type="password" autocomplete="new-password" /><button type="button" class="pw-eye" onclick="togglePw('c-confirm', this)" aria-label="Afficher le code" title="Afficher le code" aria-pressed="false" aria-controls="c-confirm">${ic('eye', 17)}</button></div></div>
           <p class="msg error" id="code-hint" hidden></p>
@@ -1960,8 +2011,9 @@ function saveAdminSettings() {
   saveSettings();
 }
 function doAdminLogin() {
-  const code = document.getElementById('admin-code').value;
-  adminLogin(code);
+  clearTimeout(loginTimer);
+  lastLoginTry = '';
+  adminLogin(document.getElementById('admin-code').value);
 }
 function attachFormListeners() {
   const bind = (id, key) => {
@@ -2094,7 +2146,7 @@ function renderLegalModal() {
   const doc = LEGAL[state.legalModal];
   if (!doc) return '';
   return `
-    <div class="modal-overlay" onclick="if(event.target===this) closeLegal()">
+    <div class="modal-overlay" data-m="legal" onclick="if(event.target===this) closeLegal()">
       <div class="modal-box legal-box">
         <div class="modal-head">
           <div>
@@ -2113,6 +2165,7 @@ function escHandler(e) {
   if (e.key === 'Escape' && state.showBookingModal) closeBookingModal();
 }
 
+let openModals = new Set(); // fenêtres déjà ouvertes : pas de nouvelle animation au redessin
 /* ===================== Boutons actifs seulement si utiles ===================== */
 const EMAIL_OK = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 const ISO_OK = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(new Date(v + 'T00:00:00').getTime());
@@ -2139,7 +2192,7 @@ function joursDirty() {
 function codeFormProblem() {
   const c = valOf('c-current'), n = valOf('c-new'), k = valOf('c-confirm');
   if (!c || !n || !k) return ' '; // incomplet : bouton désactivé, sans message
-  if (n.trim().length < 4) return 'Le nouveau code doit faire au moins 4 caractères.';
+  if (n.trim().length < 8) return 'Le nouveau code doit faire au moins 8 caractères.';
   if (n !== k) return 'La confirmation ne correspond pas au nouveau code.';
   return '';
 }
@@ -2531,7 +2584,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { po
 render();
 if (state.view === 'cancel') loadCancel();
 else loadMonth();
-if (state.view === 'admin' && state.adminToken) loadAdminData();
+if (state.view === 'admin') {
+  api('/admin/session').then(() => { state.adminToken = true; loadAdminData(); }).catch(() => { state.adminToken = null; render(); });
+}
 </script>
 </body>
 </html>

@@ -5,7 +5,11 @@ const set = (id, v) => { const e = document.getElementById(id); e.value = v; e.d
 const wait = ms => new Promise(r => setTimeout(r, ms));
 let puts = 0; const of = window.fetch; window.fetch = (u, o) => { if (o && o.method === 'PUT' && String(u).includes('/admin/settings')) puts++; return of(u, o); };
 (async () => {
-  await wait(1800);
+  // Connexion par cookie (le code est fourni par le lanceur dans window.__CODE, jamais écrit ici)
+  await wait(800);
+  await api('/admin/login', { method: 'POST', body: JSON.stringify({ code: window.__CODE }) });
+  state.adminToken = true; state.adminSection = 'reglages'; await loadAdminData();
+  await wait(1000);
   const RESP = '.btn-save-settings[data-part="resp"]', JOURS = '.btn-save-settings[data-part="jours"]';
   // --- Enregistrer (Responsable & capacité / Jours fermés)
   ok(dis(RESP) === true && dis(JOURS) === true, '[B1] sans modification : les deux « Enregistrer » sont désactivés');
@@ -41,10 +45,10 @@ let puts = 0; const of = window.fetch; window.fetch = (u, o) => { if (o && o.met
   eyes[0].focus(); ok(document.activeElement === eyes[0], '[E5] le bouton œil reçoit le focus clavier');
   // --- Changer le code
   ok(dis('#btn-code') === true, '[C1] champs vides → « Changer le code » désactivé');
-  set('c-current', 'code-actuel-quelconque'); set('c-new', 'abcd'); ok(dis('#btn-code') === true, '[C2] confirmation vide → désactivé');
-  set('c-confirm', 'abce'); ok(dis('#btn-code') === true && !document.getElementById('code-hint').hidden, '[C3] confirmation différente → désactivé + message');
-  set('c-new', 'ab'); set('c-confirm', 'ab'); ok(dis('#btn-code') === true, '[C4] nouveau code trop court → désactivé');
-  set('c-new', 'abcd'); set('c-confirm', 'abcd'); ok(dis('#btn-code') === false, '[C5] 3 champs remplis et identiques → activé');
+  set('c-current', 'code-actuel-quelconque'); set('c-new', 'abcdefgh'); ok(dis('#btn-code') === true, '[C2] confirmation vide → désactivé');
+  set('c-confirm', 'abcdefgx'); ok(dis('#btn-code') === true && !document.getElementById('code-hint').hidden, '[C3] confirmation différente → désactivé + message');
+  set('c-new', 'abcd'); set('c-confirm', 'abcd'); ok(dis('#btn-code') === true, '[C4] nouveau code de 4 caractères (minimum 8) → désactivé');
+  set('c-new', 'abcdefgh'); set('c-confirm', 'abcdefgh'); ok(dis('#btn-code') === false, '[C5] 3 champs remplis et identiques → activé');
   set('c-current', ''); set('c-new', ''); set('c-confirm', '');
   // --- Congés & exceptions
   setAdminSection('exceptions'); await wait(200);

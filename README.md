@@ -122,11 +122,19 @@ n'est renseigné, personne n'est prévenu des nouvelles demandes.**
 
 ### 8. Accès à l'administration
 
-- L'espace admin est protégé par un **code d'accès**.
-- Le code se change dans *Réglages généraux* › **Code d'accès admin**. Le **code actuel** est
-  demandé.
-- Une connexion reste valable **12 heures**, après quoi il faut ressaisir le code.
-- Après **10 codes erronés en 15 minutes**, les tentatives sont bloquées temporairement.
+- L'espace admin est protégé par un **code d'accès** de **8 caractères minimum** (haché en base avec
+  bcrypt, jamais stocké en clair).
+- **Connexion automatique** : dès que le code complet est tapé, la vérification démarre toute seule
+  (animation « Vérification… » puis coche verte « Connecté »). La touche Entrée fonctionne aussi.
+- La session est gardée dans un **cookie sécurisé** (HttpOnly, SameSite=Strict, HTTPS), illisible
+  par les scripts de la page, et valable **12 heures**.
+- **Déconnexion** : la session est révoquée côté serveur (le cookie ne peut plus être réutilisé).
+- **Changement du code** (*Réglages généraux* › Code d'accès admin, code actuel demandé) : toutes les
+  **autres** sessions admin ouvertes sont déconnectées.
+- Après **10 codes erronés en 15 minutes** depuis une même adresse, les tentatives sont bloquées
+  15 minutes. Les échecs sont journalisés (journaux d'exécution Coolify).
+- Protection **anti-CSRF** sur toutes les modifications, en-têtes de sécurité (CSP, interdiction
+  d'affichage dans une autre page…), accès réservé au site lui-même (CORS).
 
 ### 9. Protections du formulaire public
 

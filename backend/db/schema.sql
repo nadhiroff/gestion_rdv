@@ -73,6 +73,16 @@ CREATE TABLE IF NOT EXISTS bookings (
   FOREIGN KEY (responsable_id) REFERENCES responsables(id) ON DELETE SET NULL
 );
 
+-- Sessions admin (cookie HttpOnly) : révocables à la déconnexion et au changement de code
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  jti CHAR(32) PRIMARY KEY,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expires_at DATETIME NOT NULL,
+  revoked TINYINT(1) NOT NULL DEFAULT 0,
+  ip VARCHAR(64) NULL,
+  INDEX idx_expires (expires_at)
+);
+
 -- Ligne de réglages par défaut (sans code admin : il est généré automatiquement
 -- au premier démarrage du serveur à partir de la variable d'environnement ADMIN_CODE,
 -- voir backend/server.js et README.md)

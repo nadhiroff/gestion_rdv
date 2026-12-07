@@ -7,22 +7,16 @@ require(R + 'node_modules/dotenv').config({ path: R + '.env' });
 const mysql = require(R + 'node_modules/mysql2/promise');
 const { dbConfig } = require(R + 'db-config');
 
-if (!process.env.ADMIN_CODE_TEST) { console.error('Définissez ADMIN_CODE_TEST (code admin de la base LOCALE) : ADMIN_CODE_TEST=xxxx node '+process.argv[1]); process.exit(2); }
-const B = (process.env.API || 'http://localhost:4000') + '/api';
-let ip = 1, pass = 0, fail = 0;
+const { call, adminClient } = require('./lib');
+let pass = 0, fail = 0;
 const ok = (c, l) => { c ? pass++ : fail++; console.log((c ? '  ✓ ' : '  ✗ ÉCHEC ') + l); };
-const call = async (m, p, b, t) => {
-  const r = await fetch(B + p, { method: m, headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `10.7.${Math.floor(ip / 250)}.${ip++ % 250}`, ...(t ? { Authorization: 'Bearer ' + t } : {}) }, body: b == null ? undefined : JSON.stringify(b) });
-  let j = {}; try { j = await r.json(); } catch {}
-  return { s: r.status, j };
-};
 const book = (date, who, extra = {}) => call('POST', '/bookings', { date, nom: 'TESTREG', prenom: who, tel: '+229 01 ' + String(10000000 + [...who].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 89999999, 7)), email: `${who.toLowerCase()}@example.invalid`, ...extra });
 
 (async () => {
   const db = await mysql.createConnection(dbConfig());
   const clean = async () => { await db.query("DELETE FROM bookings WHERE nom='TESTREG'"); await db.query("DELETE FROM date_overrides WHERE motif='__TESTREG__'"); };
   await clean();
-  const tok = (await call('POST', '/admin/login', { code: process.env.ADMIN_CODE_TEST })).j.token;
+  const tok = await adminClient();
   ok(!!tok, 'connexion admin');
   const idOf = async (who) => (await db.query("SELECT id, cancel_token, status FROM bookings WHERE email=? ORDER BY id DESC LIMIT 1", [`${who.toLowerCase()}@example.invalid`]))[0][0];
   const D = '2027-09-06', D2 = '2027-09-07', D3 = '2027-09-08';
