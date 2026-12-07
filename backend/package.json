@@ -20,5 +20,8 @@
     "mysql2": "^3.11.0",
     "nodemailer": "^10.6.4",
     "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }

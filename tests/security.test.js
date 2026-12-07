@@ -27,10 +27,11 @@ const CODE = process.env.ADMIN_CODE_TEST;
   ok((await call('GET', '/admin/settings')).s === 401, 'route admin sans session → 401');
   ok((await A.call('GET', '/admin/settings')).s === 200, 'route admin avec session → 200');
   const s0 = (await A.call('GET', '/admin/settings')).j;
-  const body0 = { responsable_nom: s0.responsable_nom, responsable_email: s0.responsable_email, max_par_jour: s0.max_par_jour, jours_fermes: s0.jours_fermes };
+  const body0 = { responsable_nom: s0.responsable_nom, responsable_email: s0.responsable_email, max_par_jour: s0.max_par_jour, jours_fermes: s0.jours_fermes, version: s0.version };
   ok((await A.call('PUT', '/admin/settings', body0, { 'X-CSRF-Token': '' })).s === 403, 'modification sans jeton CSRF → 403');
   ok((await A.call('PUT', '/admin/settings', body0, { 'X-CSRF-Token': 'faux' })).s === 403, 'modification avec faux jeton CSRF → 403');
   ok((await A.call('PUT', '/admin/settings', body0)).s === 200, 'modification avec le bon jeton CSRF → 200');
+  body0.version++;
 
   console.log('Jetons falsifiés');
   const forgeNone = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url') + '.' + Buffer.from(JSON.stringify({ role: 'admin', jti: 'x', csrf: 'y' })).toString('base64url') + '.';

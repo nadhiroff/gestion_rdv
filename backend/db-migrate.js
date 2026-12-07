@@ -44,6 +44,62 @@ async function migrate(conn) {
     INDEX idx_expires (expires_at)
   )`);
 
+  // 5. Paramètres des créneaux (phase 2) + versions (verrouillage optimiste : un 2e admin est averti au lieu d'écraser)
+  const settingCols = [
+    ['sep_active', 'TINYINT(1) NOT NULL DEFAULT 0'],                 // séparation automatique activée
+    ['client_choisit_heure', 'TINYINT(1) NOT NULL DEFAULT 0'],       // le client choisit son heure
+    ['client_choisit_responsable', 'TINYINT(1) NOT NULL DEFAULT 0'], // le client choisit son responsable
+    ['duree_rdv', 'SMALLINT NOT NULL DEFAULT 30'],                   // durée d'un rendez-vous (min)
+    ['ecart_min', 'SMALLINT NOT NULL DEFAULT 0'],                    // écart entre deux rendez-vous (min)
+    ['heure_ouverture', "TIME NOT NULL DEFAULT '08:00:00'"],
+    ['heure_fermeture', "TIME NOT NULL DEFAULT '17:00:00'"],
+    ['pause_debut', 'TIME NULL'],
+    ['pause_fin', 'TIME NULL'],
+    ['version', 'INT NOT NULL DEFAULT 1'],                           // réglages généraux
+    ['slots_version', 'INT NOT NULL DEFAULT 1'],                     // paramètres des créneaux
+  ];
+  for (const [c, def] of settingCols) {
+    if (!(await columnExists(conn, 'settings', c))) { await conn.query(`ALTER TABLE settings ADD COLUMN ${c} ${def}`); done.push('settings.' + c); }
+  }
+  for (const t of ['responsables', 'blocked_dates', 'date_overrides']) {
+    if (!(await columnExists(conn, t, 'version'))) { await conn.query(`ALTER TABLE ${t} ADD COLUMN version INT NOT NULL DEFAULT 1`); done.push(t + '.version'); }
+  }
+
+  // 6. Unicité en base : un responsable ne peut pas avoir deux rendez-vous actifs à la même date et heure de début
+  //    (colonne calculée : NULL pour les demandes sans heure / refusées / annulées, donc non concernées)
+  if (!(await columnExists(conn, 'bookings', 'slot_key'))) {
+    const [dups] = await conn.query(`SELECT responsable_id, date, heure_debut FROM bookings
+      WHERE status IN ('pending','accepted') AND heure_debut IS NOT NULL AND responsable_id IS NOT NULL
+      GROUP BY responsable_id, date, heure_debut HAVING COUNT(*) > 1`);
+    // Les responsables ne sont jamais supprimés (seulement désactivés) : la clé étrangère passe en RESTRICT,
+    // exigé par MySQL pour une colonne calculée qui dépend de responsable_id.
+    const [fks] = await conn.query(`SELECT k.CONSTRAINT_NAME AS name, r.DELETE_RULE AS del FROM information_schema.KEY_COLUMN_USAGE k
+      JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
+      WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = 'bookings' AND k.COLUMN_NAME = 'responsable_id' AND k.REFERENCED_TABLE_NAME = 'responsables'`);
+    for (const fk of fks) {
+      if (fk.del !== 'RESTRICT' && fk.del !== 'NO ACTION') {
+        await conn.query(`ALTER TABLE bookings DROP FOREIGN KEY \`${fk.name}\``);
+        await conn.query(`ALTER TABLE bookings ADD CONSTRAINT \`${fk.name}\` FOREIGN KEY (responsable_id) REFERENCES responsables(id) ON DELETE RESTRICT`);
+        done.push('clé étrangère responsable -> RESTRICT');
+      }
+    }
+    if (dups.length) {
+      console.warn(`Base de données : contrainte d'unicité NON ajoutée, ${dups.length} doublon(s) existant(s) à corriger d'abord.`);
+    } else {
+      await conn.query(`ALTER TABLE bookings ADD COLUMN slot_key VARCHAR(64) GENERATED ALWAYS AS (
+        IF(status IN ('pending','accepted') AND heure_debut IS NOT NULL AND responsable_id IS NOT NULL,
+           CONCAT(responsable_id, '|', date, '|', heure_debut), NULL)) STORED,
+        ADD UNIQUE INDEX uq_slot (slot_key)`);
+      done.push('bookings.slot_key (unicité responsable/date/heure)');
+    }
+  }
+  // 7. Index utiles aux requêtes fréquentes
+  const [idx] = await conn.query("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bookings'");
+  const names = new Set(idx.map((i) => i.INDEX_NAME));
+  if (!names.has('idx_date_status')) { await conn.query('ALTER TABLE bookings ADD INDEX idx_date_status (date, status)'); done.push('index date+statut'); }
+  if (!names.has('idx_email')) { await conn.query('ALTER TABLE bookings ADD INDEX idx_email (email)'); done.push('index email'); }
+  if (!names.has('idx_resp_date')) { await conn.query('ALTER TABLE bookings ADD INDEX idx_resp_date (responsable_id, date)'); done.push('index responsable+date'); }
+
   if (done.length) console.log('Base de données : migration appliquée (' + done.join(', ') + ').');
 }
 

@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   INDEX idx_status (status),
   INDEX idx_responsable (responsable_id),
   UNIQUE INDEX idx_cancel_token (cancel_token),
-  FOREIGN KEY (responsable_id) REFERENCES responsables(id) ON DELETE SET NULL
+  FOREIGN KEY (responsable_id) REFERENCES responsables(id) ON DELETE RESTRICT -- responsables désactivés, jamais supprimés
 );
 
 -- Sessions admin (cookie HttpOnly) : révocables à la déconnexion et au changement de code

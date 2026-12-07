@@ -7,6 +7,7 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const rateLimit = require('express-rate-limit');
 const V = require('./validate'); // validation des formulaires admin
+const SL = require('./slots'); // moteur des créneaux (phase 2)
 const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
 const crypto = require('crypto');
@@ -91,7 +92,7 @@ app.use(cors((req, callback) => {
 const pool = mysql.createPool({
   ...require('./db-config').dbConfig(),
   waitForConnections: true,
-  connectionLimit: 10,
+  connectionLimit: Number(process.env.DB_POOL || 15),
   dateStrings: true, // renvoie les colonnes DATE en 'YYYY-MM-DD' plutôt qu'en objets Date
 });
 
@@ -289,7 +290,21 @@ function addMinutes(hhmm, minutes) {
 // Verrou MySQL unique pour TOUTES les écritures qui touchent aux places et aux horaires
 // (réservation, acceptation, rétablissement) : elles passent l'une après l'autre.
 const BOOKING_LOCK = 'rdv_booking';
+// File d'attente en mémoire DEVANT le verrou MySQL : les requêtes attendent leur tour sans occuper
+// de connexion MySQL (sinon 50 requêtes en attente bloquent tout le pool et le détenteur du verrou).
+let localQueue = Promise.resolve();
+function acquireLocal() {
+  let release;
+  const ticket = new Promise((r) => { release = r; });
+  const prev = localQueue;
+  localQueue = localQueue.then(() => ticket);
+  return prev.then(() => release);
+}
 async function withBookingLock(fn) {
+  const releaseLocal = await acquireLocal();
+  try { return await withMysqlLock(fn); } finally { releaseLocal(); }
+}
+async function withMysqlLock(fn) {
   const conn = await pool.getConnection();
   try {
     const [[{ ok }]] = await conn.query('SELECT GET_LOCK(?, 10) AS ok', [BOOKING_LOCK]);
@@ -302,6 +317,63 @@ async function withBookingLock(fn) {
 async function countTaken(conn, date) {
   const [[{ n }]] = await conn.query("SELECT COUNT(*) AS n FROM bookings WHERE date = ? AND status IN ('pending','accepted')", [date]);
   return Number(n);
+}
+
+// Notification temps réel (branchée sur Socket.IO plus bas) : « quelque chose a changé, rechargez »
+let publish = () => {};
+let onAdminCodeChanged = () => {};
+let onAdminLogout = () => {};
+
+// ---------- Planning : responsables et créneaux (phase 2) ----------
+// Fiche responsable (créée si besoin) à partir d'un nom / email
+async function ensureResponsable(conn, nom, email) {
+  nom = String(nom || '').trim(); email = String(email || '').trim().toLowerCase();
+  if (!nom && !email) return null;
+  const [found] = await conn.query(
+    'SELECT id, nom, email, actif FROM responsables WHERE (? <> "" AND LOWER(email) = ?) OR (? = "" AND nom = ?) ORDER BY id LIMIT 1',
+    [email, email, email, nom]
+  );
+  if (found.length) return found[0];
+  const [ins] = await conn.query('INSERT INTO responsables (nom, email, actif) VALUES (?, ?, TRUE)', [nom || email, email]);
+  return { id: ins.insertId, nom: nom || email, email, actif: 1 };
+}
+// Responsables qui reçoivent ce jour-là : celui de la règle spéciale s'il y en a un, sinon tous les actifs
+// (à défaut : le responsable général des Réglages)
+async function responsablesForDate(conn, date, settings) {
+  const o = await getOverrideForDate(date);
+  if (o && (o.responsable_nom || o.responsable_email)) {
+    const r = await ensureResponsable(conn, o.responsable_nom, o.responsable_email);
+    return r ? [r] : [];
+  }
+  const [rows] = await conn.query('SELECT id, nom, email FROM responsables WHERE actif = TRUE ORDER BY id');
+  if (rows.length) return rows;
+  const g = await ensureResponsable(conn, settings.responsable_nom, settings.responsable_email);
+  return g ? [g] : [];
+}
+// Minutes à partir desquelles un créneau est encore réservable (aujourd'hui : maintenant, heure du Bénin)
+function minStartFor(date) {
+  if (date !== todayIso()) return 0;
+  const [h, m] = new Intl.DateTimeFormat('fr-FR', { timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()).split(':').map(Number);
+  return h * 60 + m + 1;
+}
+async function isDayOpen(date, settings) {
+  if (date < todayIso()) return false;
+  const fermes = (settings.jours_fermes || '').split(',').filter(Boolean).map(Number);
+  if (fermes.includes(weekdayIndex(date))) return false;
+  return !(await isDateBlocked(date));
+}
+// Créneaux libres d'un jour (respecte jours fermés, périodes bloquées, maximum du jour, responsables)
+async function computeFreeSlots(conn, date, settings, { excludeId = 0, ignoreMax = false } = {}) {
+  const p = SL.slotParams(settings);
+  if (!p.active || !(await isDayOpen(date, settings))) return { p, slots: [], responsables: [] };
+  const eff = effectiveForDate(settings, await getOverrideForDate(date));
+  const restant = ignoreMax ? Infinity : eff.max - (await countTaken(conn, date));
+  const responsables = await responsablesForDate(conn, date, settings);
+  const [bks] = await conn.query(
+    "SELECT responsable_id, heure_debut, duree FROM bookings WHERE date = ? AND status IN ('pending','accepted') AND heure_debut IS NOT NULL AND id <> ?",
+    [date, excludeId]
+  );
+  return { p, responsables, slots: SL.freeSlots(p, bks, responsables, { minStart: minStartFor(date), restantJour: restant }) };
 }
 
 // ---------- Règles anti-abus et annulation par le client ----------
@@ -429,6 +501,29 @@ app.get('/api/public/month', async (req, res) => {
     );
     const overrides = await getOverridesInRange(first, last);
 
+    // Créneaux choisis par le client : les places du jour = min(maximum restant, créneaux libres × responsables)
+    const p = SL.slotParams(settings);
+    let monthBookings = [], actifs = [], tous = [];
+    if (p.clientHeure) {
+      [[monthBookings], [tous]] = await Promise.all([
+        pool.query("SELECT date, responsable_id, heure_debut, duree FROM bookings WHERE date BETWEEN ? AND ? AND status IN ('pending','accepted') AND heure_debut IS NOT NULL", [first, last]),
+        pool.query('SELECT id, nom, email, actif FROM responsables ORDER BY id'),
+      ]);
+      actifs = tous.filter((r) => r.actif);
+      if (!actifs.length && (settings.responsable_nom || settings.responsable_email)) {
+        const g = tous.find((r) => (settings.responsable_email && r.email && r.email.toLowerCase() === settings.responsable_email.toLowerCase()) || r.nom === settings.responsable_nom);
+        actifs = [g || { id: -1, nom: settings.responsable_nom }];
+      }
+    }
+    const respDuJour = (override) => {
+      if (override && (override.responsable_nom || override.responsable_email)) {
+        const e = (override.responsable_email || '').toLowerCase();
+        const r = tous.find((x) => (e && (x.email || '').toLowerCase() === e) || (!e && x.nom === override.responsable_nom));
+        return [r || { id: -1, nom: override.responsable_nom || e }];
+      }
+      return actifs;
+    };
+
     const today = todayIso();
     const days = [];
     for (let d = 1; d <= daysInMonth; d++) {
@@ -443,20 +538,40 @@ app.get('/api/public/month', async (req, res) => {
         const n = countMap[iso] || 0;
         status = n >= eff.max ? 'complet' : 'disponible';
       }
+      let restant = Math.max(0, eff.max - (countMap[iso] || 0));
+      if (p.clientHeure && status === 'disponible') {
+        const fs = SL.freeSlots(p, monthBookings.filter((b) => b.date === iso), respDuJour(override), { minStart: minStartFor(iso), restantJour: restant });
+        restant = Math.min(restant, fs.reduce((t, x) => t + x.libres, 0));
+        if (restant === 0) status = 'complet';
+      }
       days.push({
         date: iso,
         status,
         max: eff.max,
-        restant: Math.max(0, eff.max - (countMap[iso] || 0)),
+        restant,
         surcharge: !!override,
       });
     }
-    res.json({ days, maxParJour: settings.max_par_jour });
+    res.json({ days, maxParJour: settings.max_par_jour, choixHeure: p.clientHeure });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
+
+// Créneaux libres d'un jour (visiteurs) : uniquement des heures et, si autorisé, le prénom des responsables
+app.get('/api/public/slots', asyncHandler(async (req, res) => {
+  const date = String(req.query.date || '');
+  if (!V.isIsoDate(date)) return res.status(400).json({ error: 'Date invalide' });
+  const settings = await getSettings();
+  const p = SL.slotParams(settings);
+  if (!p.clientHeure) return res.json({ mode: { heure: false }, slots: [] });
+  const { slots } = await computeFreeSlots(pool, date, settings);
+  res.json({
+    mode: { heure: true, responsable: p.clientResp, duree: p.duree },
+    slots: slots.map((x) => ({ heure: x.heure, libres: x.libres, ...(p.clientResp ? { responsables: x.responsables } : {}) })),
+  });
+}));
 
 // Créer une demande de rendez-vous
 app.post('/api/bookings', bookingLimiter, async (req, res) => {
@@ -482,8 +597,10 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     // Sinon deux demandes simultanées pourraient lire « il reste 1 place » (et dépasser le maximum),
     // ou une même personne pourrait réserver deux jours différents au même instant.
     const LOCK = 'rdv_booking';
-    const conn = await pool.getConnection();
-    let result;
+    const releaseLocal = await acquireLocal(); // attend son tour sans occuper de connexion MySQL
+    let conn;
+    try { conn = await pool.getConnection(); } catch (e) { releaseLocal(); throw e; }
+    let result, assigned = null, heureChoisie = null;
     const cancelToken = require('crypto').randomBytes(32).toString('hex');
     try {
       const [[{ ok }]] = await conn.query('SELECT GET_LOCK(?, 10) AS ok', [LOCK]);
@@ -529,30 +646,64 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
         }
         // Règle 3 : places disponibles ce jour-là
         if ((await countTaken(conn, date)) >= eff.max) return res.status(409).json({ error: 'Journée complète' });
-        [result] = await conn.query(
-          'INSERT INTO bookings (date, nom, prenom, tel, email, status, cancel_token) VALUES (?, ?, ?, ?, ?, "pending", ?)',
-          [date, nom, prenom, tel, email, cancelToken]
-        );
+        // Règle 4 (le client choisit son heure) : le créneau doit être libre, pour le responsable choisi ou pour au moins un
+        const sp = SL.slotParams(settings);
+        let heure = null, respId = null;
+        if (sp.clientHeure) {
+          heure = clean(req.body.heure).slice(0, 5);
+          if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(heure)) return res.status(400).json({ error: 'Choisissez une heure de rendez-vous.' });
+          const { slots } = await computeFreeSlots(conn, date, settings);
+          const slot = slots.find((x) => x.heure === heure);
+          const wanted = sp.clientResp && req.body.responsable_id ? Number(req.body.responsable_id) : null;
+          const pris = () => res.status(409).json({ code: 'CRENEAU_PRIS', error: `Ce créneau (${heure}) vient d'être réservé. Choisissez un autre horaire ci-dessous.`, slots: slots.map((x) => ({ heure: x.heure, libres: x.libres, ...(sp.clientResp ? { responsables: x.responsables } : {}) })) });
+          if (!slot) return pris();
+          if (wanted) {
+            if (!slot.responsables.some((r) => r.id === wanted)) return pris();
+            respId = wanted;
+          } else {
+            // Attribution automatique : le responsable libre qui a le moins de rendez-vous ce jour-là
+            const [charge] = await conn.query("SELECT responsable_id, COUNT(*) n FROM bookings WHERE date = ? AND status IN ('pending','accepted') GROUP BY responsable_id", [date]);
+            const n = Object.fromEntries(charge.map((c) => [c.responsable_id, Number(c.n)]));
+            respId = [...slot.responsables].sort((a, b) => (n[a.id] || 0) - (n[b.id] || 0) || a.id - b.id)[0].id;
+          }
+          if (respId < 0) return res.status(503).json({ error: 'Aucun responsable configuré : réservation impossible pour le moment.' });
+        }
+        try {
+          [result] = await conn.query(
+            'INSERT INTO bookings (date, nom, prenom, tel, email, status, cancel_token, heure_debut, duree, responsable_id) VALUES (?, ?, ?, ?, ?, "pending", ?, ?, ?, ?)',
+            [date, nom, prenom, tel, email, cancelToken, heure, heure ? sp.duree : null, respId]
+          );
+        } catch (e) {
+          // Garde-fou en base (unicité responsable + date + heure) : ne devrait jamais arriver grâce au verrou
+          if (e.code === 'ER_DUP_ENTRY') return res.status(409).json({ code: 'CRENEAU_PRIS', error: `Ce créneau (${heure}) vient d'être réservé. Choisissez un autre horaire.` });
+          throw e;
+        }
+        if (respId) [[assigned]] = await conn.query('SELECT nom, email FROM responsables WHERE id = ?', [respId]);
+        heureChoisie = heure;
       } finally {
         await conn.query('SELECT RELEASE_LOCK(?)', [LOCK]);
       }
     } finally {
       conn.release();
+      releaseLocal();
     }
+    publish('public', 'planning'); publish('admin', 'bookings');
     const cancelUrl = `${publicBaseUrl(req)}/annuler/${cancelToken}`;
 
     const dateLabel = formatDate(date);
     // Versions échappées pour les emails HTML (le texte brut garde les valeurs telles quelles)
     const h = { nom: escHtml(nom), prenom: escHtml(prenom), tel: escHtml(tel), email: escHtml(email) };
 
-    // Email automatique au responsable (celui du jour si une surcharge en définit un, sinon le responsable global)
+    // Email automatique au responsable : celui attribué au créneau, sinon celui du jour (règle spéciale), sinon le général
+    const notifEmail = (assigned && assigned.email) || eff.responsable_email;
+    const quand = heureChoisie ? `${dateLabel} à ${heureChoisie}` : dateLabel;
     let responsableMail = { ok: false, error: 'Aucun responsable renseigné pour cette date' };
-    if (eff.responsable_email) {
+    if (notifEmail) {
       const htmlContent = htmlTemplate('Nouvelle demande de rendez-vous', `
         <h2>🔔 Nouvelle demande de rendez-vous</h2>
         <p>Une nouvelle demande de rendez-vous a été enregistrée et nécessite votre attention.</p>
         <div class="info-box">
-          <div class="info-row"><span class="info-label">Date :</span><span class="info-value"><strong>${dateLabel}</strong></span></div>
+          <div class="info-row"><span class="info-label">Date :</span><span class="info-value"><strong>${quand}</strong></span></div>${assigned ? `<div class="info-row"><span class="info-label">Responsable :</span><span class="info-value">${escHtml(assigned.nom)}</span></div>` : ''}
           <div class="info-row"><span class="info-label">Nom :</span><span class="info-value">${h.nom} ${h.prenom}</span></div>
           <div class="info-row"><span class="info-label">Téléphone :</span><span class="info-value">${h.tel}</span></div>
           <div class="info-row"><span class="info-label">Email :</span><span class="info-value">${h.email}</span></div>
@@ -560,10 +711,10 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
         ${adminButtonHtml(adminBookingUrl(req, result.insertId), '✅ Accepter ou refuser cette demande')}
       `);
       responsableMail = await sendMail(
-        eff.responsable_email,
-        `Nouvelle demande de rendez-vous - ${dateLabel}`,
+        notifEmail,
+        `Nouvelle demande de rendez-vous - ${quand}`,
         htmlContent,
-        `Une nouvelle demande a été enregistrée.\n\nDate : ${dateLabel}\nNom : ${nom} ${prenom}\nTéléphone : ${tel}\nEmail : ${email}\n\nAccepter ou refuser cette demande : ${adminBookingUrl(req, result.insertId)}`
+        `Une nouvelle demande a été enregistrée.\n\nDate : ${quand}${assigned ? `\nResponsable : ${assigned.nom}` : ''}\nNom : ${nom} ${prenom}\nTéléphone : ${tel}\nEmail : ${email}\n\nAccepter ou refuser cette demande : ${adminBookingUrl(req, result.insertId)}`
       );
     } else {
       console.warn(`Aucun email responsable configuré pour le ${dateLabel} (ni surcharge ni réglage global) : notification non envoyée.`);
@@ -572,7 +723,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     const clientHtml = htmlTemplate('Demande de rendez-vous reçue', `
       <h2>✅ Votre demande a bien été enregistrée</h2>
       <p>Bonjour <strong>${h.prenom}</strong>,</p>
-      <p>Votre demande de rendez-vous pour le <strong>${dateLabel}</strong> a bien été enregistrée et est en attente de confirmation.</p>
+      <p>Votre demande de rendez-vous pour le <strong>${quand}</strong> a bien été enregistrée et est en attente de confirmation.</p>
       <div class="info-box">
         <p>Vous recevrez un email dès que votre demande sera <strong>acceptée</strong> ou <strong>refusée</strong>.</p>
       </div>
@@ -581,13 +732,14 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     `);
     const clientMail = await sendMail(
       email,
-      `Demande de rendez-vous reçue - ${dateLabel}`,
+      `Demande de rendez-vous reçue - ${quand}`,
       clientHtml,
-      `Bonjour ${prenom},\n\nVotre demande de rendez-vous pour le ${dateLabel} a bien été enregistrée et est en attente de confirmation.\nVous recevrez un email dès qu'elle sera acceptée ou refusée.\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${cancelUrl}\n\nMerci.`
+      `Bonjour ${prenom},\n\nVotre demande de rendez-vous pour le ${quand} a bien été enregistrée et est en attente de confirmation.\nVous recevrez un email dès qu'elle sera acceptée ou refusée.\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${cancelUrl}\n\nMerci.`
     );
 
     res.status(201).json({
       id: result.insertId, date, nom, prenom, tel, email, status: 'pending',
+      heure: heureChoisie, responsable: assigned ? assigned.nom : null,
       emailClientEnvoye: clientMail.ok,
       emailResponsableEnvoye: responsableMail.ok,
     });
@@ -633,6 +785,7 @@ app.use('/api/admin', requireAdmin);
 // Déconnexion : la session est révoquée côté serveur (le cookie seul ne suffit plus)
 app.post('/api/admin/logout', asyncHandler(async (req, res) => {
   await pool.query('UPDATE admin_sessions SET revoked = 1 WHERE jti = ?', [req.admin.jti]);
+  onAdminLogout(req.admin.jti);
   res.clearCookie(SESSION_COOKIE, { path: '/' });
   res.clearCookie(CSRF_COOKIE, { path: '/' });
   res.json({ ok: true });
@@ -648,10 +801,14 @@ app.put('/api/admin/settings', asyncHandler(async (req, res) => {
   const v = V.validateSettings(req.body);
   if (!v.ok) return res.status(400).json({ error: v.error });
   const { responsable_nom, responsable_email, max_par_jour, jours_fermes } = v.value;
-  await pool.query(
-    'UPDATE settings SET responsable_nom=?, responsable_email=?, max_par_jour=?, jours_fermes=? WHERE id=1',
-    [responsable_nom, responsable_email, max_par_jour, jours_fermes]
+  const version = Number(req.body.version);
+  if (!Number.isInteger(version)) return res.status(400).json({ error: 'Version manquante : rechargez la page.' });
+  const [r] = await pool.query(
+    'UPDATE settings SET responsable_nom=?, responsable_email=?, max_par_jour=?, jours_fermes=?, version = version + 1 WHERE id=1 AND version = ?',
+    [responsable_nom, responsable_email, max_par_jour, jours_fermes, version]
   );
+  if (!r.affectedRows) return res.status(409).json({ code: 'VERSION', error: 'Ces réglages viennent d’être modifiés par un autre administrateur. La page a été mise à jour : vérifiez puis recommencez.' });
+  publish('public', 'planning'); publish('admin', 'settings');
   res.json({ ok: true, ...v.value });
 }));
 
@@ -670,7 +827,7 @@ app.post('/api/admin/change-code', asyncHandler(async (req, res) => {
   // Toutes les AUTRES sessions admin sont déconnectées
   await pool.query('UPDATE admin_sessions SET revoked = 1 WHERE jti <> ?', [req.admin.jti]);
   console.log(`[sécurité] code admin modifié depuis ${req.ip} : autres sessions déconnectées`);
-  if (typeof onAdminCodeChanged === 'function') onAdminCodeChanged(req.admin.jti);
+  onAdminCodeChanged(req.admin.jti);
   res.json({ ok: true });
 }));
 
@@ -821,24 +978,28 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
       if ((await countTaken(conn, booking.date)) >= effR.max) return 'Journée complète : impossible de ré-accepter cette demande sans dépasser le maximum.';
     }
     // Vérification des conflits d'agenda pour le même responsable
+    const sett = await getSettings();
+    const sp = SL.slotParams(sett);
+    const debutMin = SL.toMin(String(heure_debut).slice(0, 5));
+    if (sp.active) {
+      const horsHoraires = SL.withinHours(sp, debutMin, dureeMin);
+      if (horsHoraires) return `Horaire impossible : ${horsHoraires}. Modifiez l'heure ou les paramètres des créneaux.`;
+    }
     if (finalResponsableId) {
-      // Chevauchement : un rendez-vous existant commence avant notre fin ET finit après notre début
-      const debutStr = `${String(heure_debut).slice(0, 5)}:00`;
-      const finStr = addMinutes(String(heure_debut).slice(0, 5), duree);
-      const [conflicts] = await conn.query(
-        `SELECT id FROM bookings 
-         WHERE id != ? 
-         AND date = ? 
-         AND status = 'accepted'
-         AND responsable_id = ?
-         AND heure_debut IS NOT NULL 
-         AND duree IS NOT NULL
-         AND heure_debut < ?
-         AND ADDTIME(heure_debut, SEC_TO_TIME(duree * 60)) > ?`,
-        [req.params.id, booking.date, finalResponsableId, finStr, debutStr]
+      // Séparation active : les demandes en attente qui ont déjà un créneau comptent aussi, écart compris.
+      // Séparation inactive : comportement d'origine (rendez-vous acceptés, sans écart).
+      const [autres] = await conn.query(
+        `SELECT heure_debut, duree FROM bookings
+         WHERE id <> ? AND date = ? AND responsable_id = ? AND heure_debut IS NOT NULL AND duree IS NOT NULL
+         AND status IN (${sp.active ? "'pending','accepted'" : "'accepted'"})`,
+        [req.params.id, booking.date, finalResponsableId]
       );
-      
-      if (conflicts.length > 0) return 'Conflit d\'agenda détecté : ce responsable a déjà un rendez-vous sur ce créneau';
+      const ecart = sp.active ? sp.ecart : 0;
+      const gene = autres.find((x) => SL.clash(debutMin, dureeMin, SL.toMin(x.heure_debut), Number(x.duree), ecart));
+      if (gene) {
+        const g = String(gene.heure_debut).slice(0, 5);
+        return `Conflit d'agenda détecté : ce responsable a déjà un rendez-vous à ${g} (${gene.duree} min)${ecart ? ` et l'écart minimum est de ${ecart} min` : ''}.`;
+      }
     }
     // Mise à jour conditionnelle : la demande ne doit pas avoir été annulée entre-temps
     const [upd] = await conn.query(
@@ -853,6 +1014,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
     await pool.query('UPDATE bookings SET status = ? WHERE id = ?', [status, req.params.id]);
   }
 
+  publish('public', 'planning'); publish('admin', 'bookings');
   const dateLabel = formatDate(booking.date);
   const hb = { nom: escHtml(booking.nom), prenom: escHtml(booking.prenom), tel: escHtml(booking.tel), email: escHtml(booking.email) };
   const subject = status === 'accepted' ? `Rendez-vous confirmé - ${dateLabel}` : `Rendez-vous refusé - ${dateLabel}`;
@@ -933,7 +1095,8 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
 // Une annulation rétablie ne compte plus dans la limite des annulations du client (cancelled_at remis à NULL).
 app.post('/api/admin/bookings/:id/restore', asyncHandler(async (req, res) => {
   const LOCK = 'rdv_booking'; // même verrou que les réservations : pas de course avec un visiteur
-  const conn = await pool.getConnection();
+  const releaseLocal = await acquireLocal();
+  const conn = await pool.getConnection().catch((e) => { releaseLocal(); throw e; });
   try {
     const [[{ ok }]] = await conn.query('SELECT GET_LOCK(?, 10) AS ok', [LOCK]);
     if (ok !== 1) return res.status(503).json({ error: 'Serveur occupé, réessayez dans un instant.' });
@@ -963,18 +1126,35 @@ app.post('/api/admin/bookings/:id/restore', asyncHandler(async (req, res) => {
         return res.status(409).json({ error: `Impossible de rétablir : cette personne a déjà une autre demande en cours (${formatDate(autre.date)}).` });
       }
       // On garde heure / durée / responsable éventuels : ils seront proposés à la prochaine acceptation
+      // Son ancien créneau a été repris entre-temps (ou ne respecte plus les réglages) : on garde la demande, sans heure
+      let note = null;
+      if (b.heure_debut && b.responsable_id) {
+        const sp = SL.slotParams(settings);
+        const [autres] = await conn.query(
+          "SELECT heure_debut, duree FROM bookings WHERE id <> ? AND date = ? AND responsable_id = ? AND status IN ('pending','accepted') AND heure_debut IS NOT NULL",
+          [b.id, b.date, b.responsable_id]
+        );
+        const st = SL.toMin(b.heure_debut), d = Number(b.duree) || sp.duree;
+        if (autres.some((x) => SL.clash(st, d, SL.toMin(x.heure_debut), Number(x.duree) || sp.duree, sp.active ? sp.ecart : 0))) {
+          await conn.query('UPDATE bookings SET heure_debut = NULL, duree = NULL, responsable_id = NULL WHERE id = ?', [b.id]);
+          note = `Son ancien créneau (${String(b.heure_debut).slice(0, 5)}) a été repris : choisissez une nouvelle heure en l'acceptant.`;
+        }
+      }
       await conn.query("UPDATE bookings SET status = 'pending', cancelled_at = NULL WHERE id = ?", [b.id]);
-      res.json({ ok: true, id: b.id, status: 'pending' });
+      publish('public', 'planning'); publish('admin', 'bookings');
+      res.json({ ok: true, id: b.id, status: 'pending', note });
     } finally {
       await conn.query('SELECT RELEASE_LOCK(?)', [LOCK]);
     }
   } finally {
     conn.release();
+    releaseLocal();
   }
 }));
 
 app.delete('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
   await pool.query('DELETE FROM bookings WHERE id = ?', [req.params.id]);
+  publish('public', 'planning'); publish('admin', 'bookings');
   res.json({ ok: true });
 }));
 
@@ -991,48 +1171,107 @@ app.get('/api/public/blocked-dates', asyncHandler(async (req, res) => {
   res.json(rows);
 }));
 
-// Route pour récupérer les responsables (avec synchronisation depuis date_overrides et settings)
+// ---------- Responsables (liste, ajout, modification, activation) ----------
 app.get('/api/admin/responsables', asyncHandler(async (req, res) => {
-  // Synchroniser les responsables depuis date_overrides
-  const [overrides] = await pool.query(
-    'SELECT DISTINCT responsable_nom, responsable_email FROM date_overrides WHERE responsable_nom IS NOT NULL AND responsable_nom != ""'
+  const settings = await getSettings();
+  // Le responsable général des Réglages a toujours sa fiche
+  if (settings.responsable_nom || settings.responsable_email) await ensureResponsable(pool, settings.responsable_nom, settings.responsable_email);
+  const [rows] = await pool.query('SELECT id, nom, email, actif, version FROM responsables ORDER BY actif DESC, nom ASC');
+  const today = todayIso();
+  const [n] = await pool.query("SELECT responsable_id, COUNT(*) n FROM bookings WHERE date >= ? AND status IN ('pending','accepted') GROUP BY responsable_id", [today]);
+  const m = Object.fromEntries(n.map((x) => [x.responsable_id, Number(x.n)]));
+  res.json(rows.map((r) => ({ ...r, actif: !!r.actif, a_venir: m[r.id] || 0 })));
+}));
+function validResp(b) {
+  const nom = String(b.nom ?? '').trim(), email = String(b.email ?? '').trim().toLowerCase();
+  if (!nom || nom.length > 120) return { error: 'Nom du responsable obligatoire (120 caractères max).' };
+  if (email && (email.length > 190 || !V.EMAIL_RX.test(email))) return { error: 'Email du responsable invalide.' };
+  return { value: { nom, email } };
+}
+app.post('/api/admin/responsables', asyncHandler(async (req, res) => {
+  const v = validResp(req.body || {});
+  if (v.error) return res.status(400).json({ error: v.error });
+  if (v.value.email) {
+    const [d] = await pool.query('SELECT id FROM responsables WHERE LOWER(email) = ?', [v.value.email]);
+    if (d.length) return res.status(409).json({ error: 'Un responsable avec cet email existe déjà.' });
+  }
+  const [r] = await pool.query('INSERT INTO responsables (nom, email, actif) VALUES (?, ?, TRUE)', [v.value.nom, v.value.email]);
+  publish('admin', 'responsables'); publish('public', 'planning');
+  res.status(201).json({ id: r.insertId, ...v.value, actif: true, version: 1 });
+}));
+app.put('/api/admin/responsables/:id', asyncHandler(async (req, res) => {
+  const id = V.validId(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Introuvable' });
+  const v = validResp(req.body || {});
+  if (v.error) return res.status(400).json({ error: v.error });
+  const actif = req.body.actif === true || req.body.actif === 1 || req.body.actif === 'true';
+  const version = Number(req.body.version);
+  if (!Number.isInteger(version)) return res.status(400).json({ error: 'Version manquante : rechargez la page.' });
+  if (v.value.email) {
+    const [d] = await pool.query('SELECT id FROM responsables WHERE LOWER(email) = ? AND id <> ?', [v.value.email, id]);
+    if (d.length) return res.status(409).json({ error: 'Un autre responsable utilise déjà cet email.' });
+  }
+  const [r] = await pool.query('UPDATE responsables SET nom = ?, email = ?, actif = ?, version = version + 1 WHERE id = ? AND version = ?', [v.value.nom, v.value.email, actif, id, version]);
+  if (!r.affectedRows) return conflictOr404(res, 'responsables', id);
+  const [[c]] = await pool.query("SELECT COUNT(*) n FROM bookings WHERE responsable_id = ? AND date >= ? AND status IN ('pending','accepted')", [id, todayIso()]);
+  publish('admin', 'responsables'); publish('public', 'planning');
+  res.json({ ok: true, warning: !actif && c.n ? `Ce responsable a encore ${c.n} rendez-vous à venir : ils sont conservés, pensez à les réattribuer si besoin.` : null });
+}));
+// Verrouillage optimiste : la ligne existe mais sa version a changé => un autre admin l'a modifiée
+async function conflictOr404(res, table, id) {
+  const [[row]] = await pool.query(`SELECT id FROM ${table} WHERE id = ?`, [id]);
+  if (!row) return res.status(404).json({ error: 'Introuvable' });
+  return res.status(409).json({ code: 'VERSION', error: 'Cette donnée vient d’être modifiée par un autre administrateur. La page a été mise à jour : vérifiez puis recommencez.' });
+}
+
+// ---------- Paramètres des créneaux ----------
+app.get('/api/admin/slot-settings', asyncHandler(async (req, res) => {
+  const s0 = await getSettings();
+  const t = (x) => (x == null ? '' : String(x).slice(0, 5));
+  res.json({
+    sep_active: !!s0.sep_active, client_choisit_heure: !!s0.client_choisit_heure, client_choisit_responsable: !!s0.client_choisit_responsable,
+    duree_rdv: s0.duree_rdv, ecart_min: s0.ecart_min, heure_ouverture: t(s0.heure_ouverture), heure_fermeture: t(s0.heure_fermeture),
+    pause_debut: t(s0.pause_debut), pause_fin: t(s0.pause_fin), version: s0.slots_version,
+  });
+}));
+app.put('/api/admin/slot-settings', asyncHandler(async (req, res) => {
+  const v = SL.validateSlotSettings(req.body || {});
+  if (v.error) return res.status(400).json({ error: v.error });
+  const version = Number((req.body || {}).version);
+  if (!Number.isInteger(version)) return res.status(400).json({ error: 'Version manquante : rechargez la page.' });
+  const x = v.value;
+  const [r] = await pool.query(
+    `UPDATE settings SET sep_active=?, client_choisit_heure=?, client_choisit_responsable=?, duree_rdv=?, ecart_min=?,
+       heure_ouverture=?, heure_fermeture=?, pause_debut=?, pause_fin=?, slots_version = slots_version + 1
+     WHERE id = 1 AND slots_version = ?`,
+    [x.sep_active, x.client_choisit_heure, x.client_choisit_responsable, x.duree_rdv, x.ecart_min, x.heure_ouverture, x.heure_fermeture, x.pause_debut, x.pause_fin, version]
   );
-  
-  for (const override of overrides) {
-    // Chercher si le responsable existe déjà
-    const [existing] = await pool.query(
-      'SELECT id FROM responsables WHERE email = ? OR nom = ? LIMIT 1',
-      [override.responsable_email || '', override.responsable_nom]
-    );
-    
-    if (existing.length === 0) {
-      // Créer le responsable s'il n'existe pas
-      await pool.query(
-        'INSERT INTO responsables (nom, email, actif) VALUES (?, ?, TRUE)',
-        [override.responsable_nom, override.responsable_email || '']
-      );
+  if (!r.affectedRows) return res.status(409).json({ code: 'VERSION', error: 'Les paramètres des créneaux viennent d’être modifiés par un autre administrateur. La page a été mise à jour : vérifiez puis recommencez.' });
+  // Les rendez-vous existants ne sont JAMAIS modifiés : on signale seulement ceux qui ne respectent plus les nouveaux réglages
+  const p = SL.slotParams({ ...x, sep_active: 1 });
+  const [futurs] = await pool.query(
+    "SELECT id, date, heure_debut, duree, responsable_id, prenom, nom FROM bookings WHERE date >= ? AND status IN ('pending','accepted') AND heure_debut IS NOT NULL ORDER BY date, heure_debut",
+    [todayIso()]
+  );
+  const warnings = [];
+  if (x.sep_active) {
+    for (const b of futurs) {
+      const st = SL.toMin(b.heure_debut), d = Number(b.duree) || p.duree;
+      const hors = SL.withinHours(p, st, d);
+      const proche = futurs.find((o) => o.id !== b.id && o.date === b.date && o.responsable_id === b.responsable_id && SL.clash(st, d, SL.toMin(o.heure_debut), Number(o.duree) || p.duree, p.ecart) && o.id < b.id);
+      if (hors || proche) warnings.push(`${b.date.split('-').reverse().join('/')} ${String(b.heure_debut).slice(0, 5)} — ${b.prenom} ${b.nom} : ${hors || 'trop proche d’un autre rendez-vous avec le nouvel écart'}`);
     }
   }
-  
-  // Synchroniser aussi le responsable par défaut depuis settings
-  const [[settings]] = await pool.query('SELECT * FROM settings WHERE id = 1');
-  if (settings && settings.responsable_nom) {
-    const [existing] = await pool.query(
-      'SELECT id FROM responsables WHERE email = ? OR nom = ? LIMIT 1',
-      [settings.responsable_email || '', settings.responsable_nom]
-    );
-    
-    if (existing.length === 0) {
-      // Créer le responsable par défaut s'il n'existe pas
-      await pool.query(
-        'INSERT INTO responsables (nom, email, actif) VALUES (?, ?, TRUE)',
-        [settings.responsable_nom, settings.responsable_email || '']
-      );
-    }
-  }
-  
-  const [rows] = await pool.query('SELECT * FROM responsables WHERE actif = TRUE ORDER BY nom ASC');
-  res.json(rows);
+  publish('public', 'planning'); publish('admin', 'slot-settings');
+  res.json({ ok: true, warnings });
+}));
+// Créneaux libres d'un jour pour le formulaire « Accepter » (toutes les heures possibles, par responsable)
+app.get('/api/admin/slots', asyncHandler(async (req, res) => {
+  const date = String(req.query.date || '');
+  if (!V.isIsoDate(date)) return res.status(400).json({ error: 'Date invalide' });
+  const settings = await getSettings();
+  const { p, slots } = await computeFreeSlots(pool, date, settings, { excludeId: Number(req.query.exclude) || 0, ignoreMax: true });
+  res.json({ active: p.active, duree: p.duree, slots });
 }));
 
 app.post('/api/admin/blocked-dates', asyncHandler(async (req, res) => {
@@ -1040,6 +1279,7 @@ app.post('/api/admin/blocked-dates', asyncHandler(async (req, res) => {
   if (!v.ok) return res.status(400).json({ error: v.error });
   const { date_debut, date_fin, motif } = v.value;
   const [result] = await pool.query('INSERT INTO blocked_dates (date_debut, date_fin, motif) VALUES (?, ?, ?)', [date_debut, date_fin, motif]);
+  publish('public', 'planning'); publish('admin', 'blocked');
   res.status(201).json({ id: result.insertId, date_debut, date_fin, motif });
 }));
 
@@ -1050,13 +1290,17 @@ app.put('/api/admin/blocked-dates/:id', asyncHandler(async (req, res) => {
   const v = V.validateBlocked(req.body);
   if (!v.ok) return res.status(400).json({ error: v.error });
   const { date_debut, date_fin, motif } = v.value;
-  const [result] = await pool.query('UPDATE blocked_dates SET date_debut=?, date_fin=?, motif=? WHERE id=?', [date_debut, date_fin, motif, id]);
-  if (result.affectedRows === 0) return res.status(404).json({ error: 'Introuvable' });
+  const version = Number(req.body.version);
+  if (!Number.isInteger(version)) return res.status(400).json({ error: 'Version manquante : rechargez la page.' });
+  const [result] = await pool.query('UPDATE blocked_dates SET date_debut=?, date_fin=?, motif=?, version = version + 1 WHERE id=? AND version=?', [date_debut, date_fin, motif, id, version]);
+  if (result.affectedRows === 0) return conflictOr404(res, 'blocked_dates', id);
+  publish('public', 'planning'); publish('admin', 'blocked');
   res.json({ id, date_debut, date_fin, motif });
 }));
 
 app.delete('/api/admin/blocked-dates/:id', asyncHandler(async (req, res) => {
   await pool.query('DELETE FROM blocked_dates WHERE id = ?', [req.params.id]);
+  publish('public', 'planning'); publish('admin', 'blocked');
   res.json({ ok: true });
 }));
 
@@ -1074,6 +1318,7 @@ app.post('/api/admin/date-overrides', asyncHandler(async (req, res) => {
     'INSERT INTO date_overrides (date_debut, date_fin, max_par_jour, responsable_nom, responsable_email, motif) VALUES (?, ?, ?, ?, ?, ?)',
     [o.date_debut, o.date_fin, o.max_par_jour, o.responsable_nom, o.responsable_email, o.motif]
   );
+  publish('public', 'planning'); publish('admin', 'overrides');
   res.status(201).json({ id: result.insertId, ...o });
 }));
 
@@ -1084,15 +1329,17 @@ app.put('/api/admin/date-overrides/:id', asyncHandler(async (req, res) => {
   if (!v.ok) return res.status(400).json({ error: v.error });
   const o = v.value;
   const [result] = await pool.query(
-    'UPDATE date_overrides SET date_debut=?, date_fin=?, max_par_jour=?, responsable_nom=?, responsable_email=?, motif=? WHERE id=?',
-    [o.date_debut, o.date_fin, o.max_par_jour, o.responsable_nom, o.responsable_email, o.motif, id]
+    'UPDATE date_overrides SET date_debut=?, date_fin=?, max_par_jour=?, responsable_nom=?, responsable_email=?, motif=?, version = version + 1 WHERE id=? AND version=?',
+    [o.date_debut, o.date_fin, o.max_par_jour, o.responsable_nom, o.responsable_email, o.motif, id, Number(req.body.version)]
   );
-  if (result.affectedRows === 0) return res.status(404).json({ error: 'Introuvable' });
+  if (result.affectedRows === 0) return conflictOr404(res, 'date_overrides', id);
+  publish('public', 'planning'); publish('admin', 'overrides');
   res.json({ id, ...o });
 }));
 
 app.delete('/api/admin/date-overrides/:id', asyncHandler(async (req, res) => {
   await pool.query('DELETE FROM date_overrides WHERE id = ?', [req.params.id]);
+  publish('public', 'planning'); publish('admin', 'overrides');
   res.json({ ok: true });
 }));
 
@@ -1178,6 +1425,7 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
     [b.id]
   );
   if (upd.affectedRows === 0) return res.status(409).json({ error: CANCEL_MSG.deja_annule });
+  publish('public', 'planning'); publish('admin', 'bookings');
 
   const dateLabel = formatDate(b.date);
   const heure = b.status === 'accepted' && b.heure_debut ? String(b.heure_debut).slice(0, 5) : '';
@@ -1238,13 +1486,61 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Erreur serveur' });
 });
 
+// ---------- Temps réel (Socket.IO) ----------
+// Les visiteurs reçoivent seulement « le planning a changé » (aucune donnée personnelle) ;
+// les admins (session valide vérifiée à la connexion) reçoivent en plus les changements de l'admin.
+const http = require('http');
+const server = http.createServer(app);
+const { Server } = require('socket.io');
+const io = new Server(server, {
+  path: '/socket.io',
+  serveClient: true,
+  cors: { origin: (origin, cb) => cb(null, !origin || allowedOrigins.includes(origin)), credentials: true },
+  maxHttpBufferSize: 1e4, // les clients n'envoient rien d'utile : messages limités à 10 Ko
+});
+io.use(async (socket, next) => {
+  try {
+    const cookies = Object.fromEntries(String(socket.handshake.headers.cookie || '').split(';').map((c) => c.trim().split('=').map(decodeURIComponent)).filter((x) => x[0]));
+    const p = await readAdminSession({ cookies });
+    socket.data.adminJti = p ? p.jti : null;
+    next();
+  } catch (e) { next(); }
+});
+io.on('connection', (socket) => {
+  socket.join('public');
+  if (socket.data.adminJti) socket.join('admin');
+});
+// Regroupe les notifications (≤ 4 par seconde et par canal) : pas de tempête de messages sous forte charge
+const pendingPub = { public: new Set(), admin: new Set() };
+let pubTimer = null;
+publish = (room, what) => {
+  pendingPub[room].add(what);
+  if (pubTimer) return;
+  pubTimer = setTimeout(() => {
+    pubTimer = null;
+    for (const r of ['public', 'admin']) {
+      if (pendingPub[r].size) { io.to(r).emit('changed', { what: [...pendingPub[r]] }); pendingPub[r].clear(); }
+    }
+  }, 250);
+};
+// Changement du code admin : les AUTRES sessions admin connectées sont déconnectées immédiatement
+onAdminCodeChanged = (keepJti) => {
+  for (const sock of io.sockets.sockets.values()) {
+    if (sock.data.adminJti && sock.data.adminJti !== keepJti) { sock.emit('session:revoked'); sock.leave('admin'); sock.data.adminJti = null; }
+  }
+};
+// Déconnexion : la session concernée quitte le canal admin
+onAdminLogout = (jti) => {
+  for (const sock of io.sockets.sockets.values()) if (sock.data.adminJti === jti) { sock.leave('admin'); sock.data.adminJti = null; }
+};
+
 // ---------- Démarrage ----------
 const PORT = process.env.PORT || 4000;
 require('./db-migrate').migrate(pool) // ajoute les colonnes manquantes (base locale existante)
   .then(() => ensureAdminCode())
   .then(() => verifySmtp())
   .then(() => {
-    app.listen(PORT, () => {
+    server.listen(PORT, () => {
       console.log(`API démarrée sur le port ${PORT}`);
       console.log(`Site disponible sur : http://localhost:${PORT}`);
       console.log(`Espace admin      : http://localhost:${PORT}/admin`);

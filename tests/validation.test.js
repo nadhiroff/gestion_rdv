@@ -3,7 +3,7 @@ const { call, adminClient } = require('./lib'); let pass=0, fail=0;
 const ok=(c,l)=>{c?pass++:fail++;console.log((c?'  ✓ ':'  ✗ ÉCHEC ')+l)};
 (async()=>{
  const tok=await adminClient();
- const base=(await call('GET','/admin/settings',null,tok)).j; const good={responsable_nom:base.responsable_nom,responsable_email:base.responsable_email,max_par_jour:base.max_par_jour,jours_fermes:base.jours_fermes};
+ const base=(await call('GET','/admin/settings',null,tok)).j; const good={responsable_nom:base.responsable_nom,responsable_email:base.responsable_email,max_par_jour:base.max_par_jour,jours_fermes:base.jours_fermes,version:base.version};
  console.log('Réglages (PUT /admin/settings)');
  for (const [l,b] of [['corps vide',{}],['champ manquant',{responsable_nom:'x',max_par_jour:3,jours_fermes:'6'}],['maximum texte',{...good,max_par_jour:'abc'}],['maximum 0',{...good,max_par_jour:0}],['maximum 1,5',{...good,max_par_jour:1.5}],['email invalide',{...good,responsable_email:'pasunemail'}],['jour 9',{...good,jours_fermes:'9'}],['7 jours fermés',{...good,jours_fermes:'0,1,2,3,4,5,6'}],['injection',{...good,jours_fermes:"6'; DROP TABLE bookings;--"}],['nom 500 car.',{...good,responsable_nom:'x'.repeat(500)}]]){
    const r=await call('PUT','/admin/settings',b,tok); ok(r.s===400,`${l} → ${r.s} « ${r.j.error} »`);
