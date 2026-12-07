@@ -494,6 +494,8 @@
   .slot-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .slot-chip:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 1px; }
   .hp-field { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; } /* piège à robots */
+  .auth-wait { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 160px; color: var(--ink-soft); font-weight: 600; }
+  .auth-wait .spinner { border-color: var(--accent-soft); border-top-color: var(--accent); }
   .legal-box { max-width: 680px; }
   .legal-body { max-height: min(70vh, 640px); overflow-y: auto; font-size: 0.88rem; line-height: 1.6; color: var(--ink); }
   .legal-body h4 { font-family: 'Space Grotesk', sans-serif; font-size: 0.95rem; margin: 18px 0 6px; color: var(--accent-dark); }
@@ -615,6 +617,7 @@ const state = {
   formError: '',
   submitting: false,
   adminToken: null, // true quand la session admin (cookie HttpOnly) est valide — aucun jeton côté JS
+  authChecking: isAdminUrl(), // vérification de la session en cours : on n'affiche PAS l'écran du code (sinon il clignote)
   loginPhase: 'idle', // 'idle' | 'checking' | 'success' | 'error' (animation du bouton de connexion)
   adminLoginError: '',
   adminLoggingIn: false,
@@ -1617,6 +1620,10 @@ function renderBookingModal() {
 
 /* ---- Vue admin ---- */
 function renderAdmin() {
+  // Session en cours de vérification (actualisation, retour après une absence) : écran neutre, pas le formulaire du code
+  if (state.authChecking || (state.adminToken && !state.adminSettings)) {
+    return `<div class="page"><div class="panel auth-wait"><span class="spinner"></span> Chargement de l'espace admin…</div></div>`;
+  }
   if (!state.adminToken) {
     return `
       <div class="login-overlay">
@@ -2890,7 +2897,10 @@ startRealtime();
 if (state.view === 'cancel') loadCancel();
 else loadMonth();
 if (state.view === 'admin') {
-  api('/admin/session').then(() => { state.adminToken = true; loadAdminData(); }).catch(() => { state.adminToken = null; render(); });
+  api('/admin/session')
+    .then(async () => { state.adminToken = true; await loadAdminData(); })
+    .catch(() => { state.adminToken = null; })
+    .finally(() => { state.authChecking = false; render(); });
 }
 </script>
 </body>
