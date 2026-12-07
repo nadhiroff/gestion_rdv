@@ -155,44 +155,62 @@ function formatDate(dateStr) {
   return new Date(dateStr + 'T00:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
 
+// ---------- Emails : un seul design pour tous les messages ----------
+// Les messageries (Gmail, Outlook…) suppriment souvent le bloc <style> : tout est donc écrit « en ligne »
+// (tableaux + attributs bgcolor), lisible en mode clair comme en mode sombre.
+const EM = {
+  font: "font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif",
+  ink: '#1B2236', soft: '#5B6478', accent: '#3454D1', line: '#E3E7F0', tint: '#F4F6FB',
+};
+// Bouton « à toute épreuve » : fond plein sur la cellule ET sur le lien (jamais de texte blanc sans fond)
+function emailButton(url, label, color = EM.accent) {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:22px auto 8px"><tr>
+    <td align="center" bgcolor="${color}" style="background:${color};border-radius:10px">
+      <a href="${url}" target="_blank" style="display:inline-block;padding:14px 28px;${EM.font};font-size:15px;font-weight:700;line-height:1.2;color:#ffffff !important;text-decoration:none;border-radius:10px;border:1px solid ${color};background:${color}"><span style="color:#ffffff">${label}</span></a>
+    </td></tr></table>`;
+}
+// Convertit les petits blocs utilisés dans les messages (h2, p, info-box, info-row) en styles en ligne
+function inlineEmail(html) {
+  return html
+    .replace(/<div class="info-row"><span class="info-label">([\s\S]*?)<\/span><span class="info-value">([\s\S]*?)<\/span><\/div>/g,
+      (m, l, v) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0"><tr>
+        <td valign="top" width="120" style="${EM.font};font-size:13px;color:${EM.soft};padding:2px 10px 2px 0;width:120px">${l.replace(/\s*:\s*$/, '')}</td>
+        <td valign="top" style="${EM.font};font-size:14px;font-weight:600;color:${EM.ink};padding:2px 0">${v}</td></tr></table>`)
+    .replace(/<div class="info-box( warn)?">([\s\S]*?)<\/div>/g, (m, warn, inner) => {
+      const [bg, bar] = warn ? ['#FFF6E5', '#DA8A00'] : [EM.tint, EM.accent];
+      return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0"><tr>
+        <td bgcolor="${bg}" style="background:${bg};border-left:4px solid ${bar};border-radius:8px;padding:14px 16px">${inner}</td></tr></table>`;
+    })
+    .replace(/<h2>/g, `<h2 style="${EM.font};margin:0 0 14px;font-size:20px;line-height:1.3;color:${EM.ink}">`)
+    .replace(/<p>/g, `<p style="${EM.font};margin:0 0 12px;font-size:15px;line-height:1.6;color:#3A4256">`)
+    .replace(/<p style="(?!font-family)/g, `<p style="${EM.font};margin:0 0 12px;font-size:15px;line-height:1.6;color:#3A4256;`) // le style propre au paragraphe passe après
+    .replace(/<strong>/g, `<strong style="color:${EM.ink}">`);
+}
 function htmlTemplate(title, content) {
-  return `
-<!DOCTYPE html>
-<html>
+  return `<!DOCTYPE html>
+<html lang="fr">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title}</title>
-  <style>
-    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; color: #333; margin: 0; padding: 0; background-color: #f5f5f5; }
-    .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-    .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 30px; text-align: center; border-radius: 10px 10px 0 0; }
-    .header h1 { margin: 0; font-size: 24px; font-weight: 600; }
-    .content { background: white; padding: 30px; border-radius: 0 0 10px 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
-    .content h2 { color: #667eea; margin-top: 0; font-size: 20px; }
-    .info-box { background: #f8f9fa; border-left: 4px solid #667eea; padding: 15px; margin: 20px 0; border-radius: 4px; }
-    .info-box strong { color: #667eea; }
-    .info-row { display: flex; margin: 10px 0; }
-    .info-label { font-weight: 600; color: #555; min-width: 120px; }
-    .info-value { color: #333; }
-    .footer { text-align: center; color: #888; font-size: 12px; margin-top: 30px; padding-top: 20px; border-top: 1px solid #eee; }
-    .btn { display: inline-block; background: #667eea; color: white; padding: 12px 24px; text-decoration: none; border-radius: 5px; margin-top: 20px; font-weight: 600; }
-    .btn:hover { background: #5568d3; }
-    @media only screen and (max-width: 600px) { .container { padding: 10px; } .header, .content { padding: 20px; } }
-  </style>
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>${escHtml(title)}</title>
 </head>
-<body>
-  <div class="container">
-    <div class="header">
-      <h1>📅 Prise de rendez-vous</h1>
-    </div>
-    <div class="content">
-      ${content}
-    </div>
-    <div class="footer">
-      <p>Cet email a été envoyé automatiquement. Merci de ne pas y répondre.</p>
-    </div>
-  </div>
+<body style="margin:0;padding:0;background:#EEF1F7">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#EEF1F7" style="background:#EEF1F7"><tr><td align="center" style="padding:24px 12px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px">
+      <tr><td bgcolor="#2D47B8" style="background:#2D47B8;background-image:linear-gradient(135deg,#23327A,#3454D1);border-radius:14px 14px 0 0;padding:24px 28px">
+        <div style="${EM.font};font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#C9D3F5">Prise de rendez-vous</div>
+        <div style="${EM.font};font-size:20px;font-weight:700;color:#ffffff;margin-top:4px">${escHtml(title)}</div>
+      </td></tr>
+      <tr><td bgcolor="#ffffff" style="background:#ffffff;border:1px solid ${EM.line};border-top:0;border-radius:0 0 14px 14px;padding:28px">
+        ${inlineEmail(content)}
+      </td></tr>
+      <tr><td align="center" style="${EM.font};font-size:12px;line-height:1.5;color:#8A92A6;padding:18px 12px 0">
+        Cet email a été envoyé automatiquement, merci de ne pas y répondre.<br>Contact : rgz@rgz.bj · +229 01 62 00 00 62
+      </td></tr>
+    </table>
+  </td></tr></table>
 </body>
 </html>`;
 }
@@ -509,18 +527,19 @@ function adminBookingUrl(req, id) {
   return `${publicBaseUrl(req)}/admin?rdv=${encodeURIComponent(id)}`;
 }
 function adminButtonHtml(url, label) {
-  return `
-        <p style="text-align:center;margin:24px 0 8px"><a class="btn" href="${url}" style="color:#ffffff;font-size:15px;padding:14px 28px">${label}</a></p>
-        <p style="text-align:center;font-size:12px;color:#888;margin:0">Le lien ouvre l'espace admin directement sur ce rendez-vous (code d'accès demandé si vous n'êtes pas connecté).</p>`;
+  return `${emailButton(url, label)}
+        <p style="${EM.font};text-align:center;font-size:12px;line-height:1.5;color:#8A92A6;margin:0">Le lien ouvre l'espace admin directement sur ce rendez-vous (code d'accès demandé si vous n'êtes pas connecté).</p>`;
 }
 function cancelBlockHtml(url) {
   return `
-      <div class="info-box">
-        <p><strong>Un empêchement ?</strong> Libérez votre place pour quelqu'un d'autre :</p>
-        <p style="text-align:center"><a class="btn" href="${url}" style="color:#ffffff">Annuler mon rendez-vous</a></p>
-        <p style="font-size:13px;color:#666">Annulation en ligne possible jusqu'à ${CANCEL_DEADLINE_HOURS} h avant le rendez-vous. Ce lien est personnel : ne le transférez pas.</p>
+      <div class="info-box warn">
+        <p style="${EM.font};margin:0 0 4px;font-size:15px;line-height:1.5;color:${EM.ink}"><strong style="color:${EM.ink}">Un empêchement ?</strong> Libérez votre place pour quelqu'un d'autre.</p>
+        ${emailButton(url, 'Annuler mon rendez-vous', '#C8372B')}
+        <p style="${EM.font};margin:6px 0 0;font-size:13px;line-height:1.5;color:${EM.soft};text-align:center">Annulation en ligne possible jusqu'à ${CANCEL_DEADLINE_HOURS} h avant le rendez-vous.<br>Ce lien est personnel : ne le transférez pas.</p>
       </div>`;
 }
+// Bouton vers le site (nouvelle demande)
+function siteButtonHtml(req, label = 'Prendre un nouveau rendez-vous') { return emailButton(publicBaseUrl(req) + '/', label); }
 function fmtDateTimeBenin(d) {
   return d.toLocaleString('fr-FR', { timeZone: APP_TZ, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 }
@@ -837,9 +856,13 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     const clientHtml = htmlTemplate('Demande de rendez-vous reçue', `
       <h2>✅ Votre demande a bien été enregistrée</h2>
       <p>Bonjour <strong>${escHtml(bonjour)}</strong>,</p>
-      <p>Votre demande de rendez-vous pour le <strong>${quand}</strong>${respLabel ? ` avec <strong>${escHtml(respLabel)}</strong>` : ''} a bien été enregistrée et est en attente de confirmation.</p>
+      <p>Nous avons bien reçu votre demande de rendez-vous. Elle est <strong>en attente de confirmation</strong> : vous recevrez un email dès qu'elle sera acceptée ou refusée.</p>
       <div class="info-box">
-        <p>Vous recevrez un email dès que votre demande sera <strong>acceptée</strong> ou <strong>refusée</strong>.</p>
+        <div class="info-row"><span class="info-label">Date :</span><span class="info-value">${dateLabel}</span></div>
+        ${heureChoisie ? `<div class="info-row"><span class="info-label">Heure :</span><span class="info-value">${heureChoisie}</span></div>` : ''}
+        ${respLabel ? `<div class="info-row"><span class="info-label">Responsable :</span><span class="info-value">${escHtml(respLabel)}</span></div>` : ''}
+        <div class="info-row"><span class="info-label">Au nom de :</span><span class="info-value">${escHtml(client)}</span></div>
+        <div class="info-row"><span class="info-label">Statut :</span><span class="info-value"><span style="color:#B87400">⏳ En attente de confirmation</span></span></div>
       </div>
       ${cancelBlockHtml(cancelUrl)}
       <p>Merci de votre confiance.</p>
@@ -1181,6 +1204,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
         ${heureLabel ? `<div class="info-row"><span class="info-label">Heure :</span><span class="info-value">${heureLabel}</span></div>` : ''}
         ${dureeLabel ? `<div class="info-row"><span class="info-label">Durée :</span><span class="info-value">${dureeLabel}</span></div>` : ''}
         ${responsableInfo}
+        <div class="info-row"><span class="info-label">Statut :</span><span class="info-value"><span style="color:#14945A">✔ Confirmé</span></span></div>
       </div>
       ${booking.cancel_token ? cancelBlockHtml(`${publicBaseUrl(req)}/annuler/${booking.cancel_token}`) : ''}
       <p>Nous vous remercions de votre confiance et nous attendons avec plaisir.</p>
@@ -1214,10 +1238,13 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
       <p>Bonjour <strong>${escHtml(bonjour)}</strong>,</p>
       <p>Nous sommes désolés de vous informer que votre demande de rendez-vous pour le <strong>${dateLabel}</strong> n'a pas pu être acceptée.</p>
       <div class="info-box">
-        <p>Cette décision peut être due à un agenda complet ou à une indisponibilité.</p>
+        <div class="info-row"><span class="info-label">Date :</span><span class="info-value">${dateLabel}</span></div>
+        <div class="info-row"><span class="info-label">Au nom de :</span><span class="info-value">${escHtml(clientLabel)}</span></div>
+        <div class="info-row"><span class="info-label">Statut :</span><span class="info-value"><span style="color:#C8372B">Non acceptée</span></span></div>
       </div>
-      <p>N'hésitez pas à choisir une autre date disponible dans notre calendrier.</p>
-      <p>Nous restons à votre disposition.</p>
+      <p>Cette décision peut être due à un agenda complet ou à une indisponibilité. N'hésitez pas à choisir une autre date disponible :</p>
+      ${siteButtonHtml(req, 'Choisir une autre date')}
+      <p style="margin-top:18px">Nous restons à votre disposition.</p>
     `);
     textContent = `Bonjour ${bonjour},\n\nNous sommes désolés, votre demande de rendez-vous du ${dateLabel} n'a pas pu être acceptée. N'hésitez pas à choisir une autre date.`;
   }
@@ -1602,7 +1629,8 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
       `Rendez-vous annulé par le client - ${dateLabel}`,
       htmlTemplate('Rendez-vous annulé', `
         <h2>🚫 Rendez-vous annulé par le client</h2>
-        <p>Le client a annulé lui-même son rendez-vous. <strong>Aucune action n'est nécessaire</strong> : la place a été libérée automatiquement dans le calendrier.</p>
+        <p>Le client a annulé lui-même son rendez-vous.</p>
+        <p><strong>Aucune action n'est nécessaire</strong> : la place a été libérée automatiquement dans le calendrier.</p>
         <div class="info-box">
           <div class="info-row"><span class="info-label">Client :</span><span class="info-value">${escHtml(clientLabel)}</span></div>
           <div class="info-row"><span class="info-label">Téléphone :</span><span class="info-value">${hb.tel}</span></div>
@@ -1618,10 +1646,18 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
     b.email,
     `Rendez-vous annulé - ${dateLabel}`,
     htmlTemplate('Rendez-vous annulé', `
-      <h2>Votre rendez-vous est annulé</h2>
+      <h2>🗓️ Votre rendez-vous est annulé</h2>
       <p>Bonjour <strong>${escHtml(bonjour)}</strong>,</p>
-      <p>Votre rendez-vous du <strong>${dateLabel}${heure ? ' à ' + heure : ''}</strong> a bien été annulé. Merci d'avoir libéré votre place.</p>
-      <p>Vous pouvez faire une nouvelle demande à tout moment sur notre site.</p>`),
+      <p>Votre annulation a bien été prise en compte. Merci d'avoir libéré votre place : quelqu'un d'autre pourra en profiter.</p>
+      <div class="info-box">
+        <div class="info-row"><span class="info-label">Date :</span><span class="info-value">${dateLabel}</span></div>
+        ${heure ? `<div class="info-row"><span class="info-label">Heure :</span><span class="info-value">${heure}</span></div>` : ''}
+        <div class="info-row"><span class="info-label">Au nom de :</span><span class="info-value">${escHtml(clientLabel)}</span></div>
+        <div class="info-row"><span class="info-label">Statut :</span><span class="info-value"><span style="color:#C8372B">Annulé</span></span></div>
+      </div>
+      <p>Vous pouvez faire une nouvelle demande à tout moment :</p>
+      ${siteButtonHtml(req)}
+      <p style="margin-top:18px">À bientôt.</p>`),
     `Bonjour ${bonjour},\n\nVotre rendez-vous du ${dateLabel}${heure ? ' à ' + heure : ''} a bien été annulé. Merci d'avoir libéré votre place.`
   );
 
