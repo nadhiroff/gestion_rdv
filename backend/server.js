@@ -321,6 +321,11 @@ function todayIso() {
 }
 
 // Échappe le texte saisi par les visiteurs avant de l'insérer dans un email HTML
+// Civilité : 'M' => « M. » / « Monsieur », 'Mme' => « Mme » / « Madame »
+const CIVS = ['M', 'Mme'];
+const civAbbr = (c) => (c === 'M' ? 'M.' : c === 'Mme' ? 'Mme' : '');
+const withCiv = (c, nom) => [civAbbr(c), nom].filter(Boolean).join(' ');                   // « Mme Koné »
+const salutation = (c, prenom, nom) => (c === 'M' ? `Monsieur ${nom}` : c === 'Mme' ? `Madame ${nom}` : prenom); // « Bonjour Madame Koné »
 function escHtml(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -417,7 +422,7 @@ async function ensureResponsable(conn, nom, email) {
   nom = String(nom || '').trim(); email = String(email || '').trim().toLowerCase();
   if (!nom && !email) return null;
   const [found] = await conn.query(
-    'SELECT id, nom, email, actif FROM responsables WHERE (? <> "" AND LOWER(email) = ?) OR (? = "" AND nom = ?) ORDER BY id LIMIT 1',
+    'SELECT id, nom, email, civilite, actif FROM responsables WHERE (? <> "" AND LOWER(email) = ?) OR (? = "" AND nom = ?) ORDER BY id LIMIT 1',
     [email, email, email, nom]
   );
   if (found.length) return found[0];
@@ -427,17 +432,22 @@ async function ensureResponsable(conn, nom, email) {
 // Responsables qui reçoivent ce jour-là : celui de la règle spéciale s'il y en a un, sinon tous les actifs
 // (à défaut : le responsable général des Réglages)
 async function responsablesForDate(conn, date, settings) {
+  // label = nom affiché aux clients avec la civilité (« Mme Koné »)
+  const lab = (r) => (r ? [{ ...r, label: withCiv(r.civilite, r.nom) }] : []);
   const o = await getOverrideForDate(date, conn);
-  if (o && (o.responsable_nom || o.responsable_email)) {
-    const r = await ensureResponsable(conn, o.responsable_nom, o.responsable_email);
-    return r ? [r] : [];
-  }
-  const [rows] = await conn.query('SELECT id, nom, email FROM responsables WHERE actif = TRUE ORDER BY id');
-  if (rows.length) return rows;
-  const g = await ensureResponsable(conn, settings.responsable_nom, settings.responsable_email);
-  return g ? [g] : [];
+  if (o && (o.responsable_nom || o.responsable_email)) return lab(await ensureResponsable(conn, o.responsable_nom, o.responsable_email));
+  const [rows] = await conn.query('SELECT id, nom, email, civilite FROM responsables WHERE actif = TRUE ORDER BY id');
+  if (rows.length) return rows.map((r) => lab(r)[0]);
+  return lab(await ensureResponsable(conn, settings.responsable_nom, settings.responsable_email));
 }
 // Minutes à partir desquelles un créneau est encore réservable (aujourd'hui : maintenant, heure du Bénin)
+// Aujourd'hui, horaires des créneaux actifs : l'heure du dernier créneau est passée => journée terminée
+// (ce n'est pas « complet » : il n'y a simplement plus d'horaire possible aujourd'hui)
+function dayIsOver(date, p) {
+  if (!p.grille || date !== todayIso()) return false;
+  const min = minStartFor(date);
+  return !SL.grid(p).some((t) => t >= min);
+}
 function minStartFor(date) {
   if (date !== todayIso()) return 0;
   const [h, m] = FMT_HM.format(new Date()).split(':').map(Number);
@@ -452,7 +462,7 @@ async function isDayOpen(date, settings, c = pool) {
 // Créneaux libres d'un jour (respecte jours fermés, périodes bloquées, maximum du jour, responsables)
 async function computeFreeSlots(conn, date, settings, { excludeId = 0, ignoreMax = false } = {}) {
   const p = SL.slotParams(settings);
-  if (!p.active || !(await isDayOpen(date, settings, conn))) return { p, slots: [], responsables: [] };
+  if (!p.grille || !(await isDayOpen(date, settings, conn))) return { p, slots: [], responsables: [] };
   const eff = effectiveForDate(settings, await getOverrideForDate(date, conn));
   const restant = ignoreMax ? Infinity : eff.max - (await countTaken(conn, date));
   const responsables = await responsablesForDate(conn, date, settings);
@@ -631,6 +641,7 @@ async function computeMonth(y, m) {
       if (iso < today) status = 'passe';
       else if (joursFermes.includes(weekdayIndex(iso))) status = 'ferme';
       else if (blocked.some((b) => iso >= b.date_debut && iso <= b.date_fin)) status = 'ferme';
+      else if (dayIsOver(iso, p)) status = 'termine';
       else {
         const n = countMap[iso] || 0;
         status = n >= eff.max ? 'complet' : 'disponible';
@@ -649,7 +660,7 @@ async function computeMonth(y, m) {
         surcharge: !!override,
       });
     }
-    return { days, maxParJour: settings.max_par_jour, choixHeure: p.clientHeure };
+    return { days, maxParJour: settings.max_par_jour, choixHeure: p.clientHeure, choixResp: p.clientResp };
   }
 }
 
@@ -660,7 +671,12 @@ app.get('/api/public/slots', asyncHandler(async (req, res) => {
   sendJsonText(res, await cachedPublic('slots:' + date, async () => {
     const settings = await getSettings();
     const p = SL.slotParams(settings);
-    if (!p.clientHeure) return { mode: { heure: false }, slots: [] };
+    if (!p.clientHeure) {
+      // Le visiteur choisit seulement le jour… et, si autorisé, son responsable parmi ceux du jour
+      if (!p.clientResp || !(await isDayOpen(date, settings))) return { mode: { heure: false, responsable: false }, slots: [] };
+      const rs = (await responsablesForDate(pool, date, settings)).filter((r) => r.id > 0);
+      return { mode: { heure: false, responsable: rs.length > 1 }, slots: [], responsables: rs.map((r) => ({ id: r.id, nom: r.label || r.nom })) };
+    }
     const { slots } = await computeFreeSlots(pool, date, settings);
     return {
       mode: { heure: true, responsable: p.clientResp, duree: p.duree },
@@ -674,9 +690,11 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
   try {
     const clean = (v) => String(v ?? '').trim();
     const date = clean(req.body.date), nom = clean(req.body.nom), prenom = clean(req.body.prenom), tel = clean(req.body.tel), email = clean(req.body.email).toLowerCase();
+    const civilite = clean(req.body.civilite);
     // Anti-robot : champ invisible « site_web » que seuls les robots remplissent
     if (clean(req.body.site_web)) { console.warn(`[sécurité] demande de robot ignorée depuis ${req.ip}`); return res.status(400).json({ error: 'Demande refusée.' }); }
     if (!date || !nom || !prenom || !tel || !email) return res.status(400).json({ error: 'Merci de remplir tous les champs.' });
+    if (!CIVS.includes(civilite)) return res.status(400).json({ error: 'Merci de choisir Monsieur ou Madame.' });
     if (!V.isIsoDate(date)) return res.status(400).json({ error: 'Date invalide' }); // refuse aussi 2028-13-45 ou 2027-02-30
     if (nom.length > 80 || prenom.length > 80) return res.status(400).json({ error: 'Nom ou prénom trop long (80 caractères max).' });
     if (!/^[+0-9 ().-]{6,25}$/.test(tel)) return res.status(400).json({ error: 'Numéro de téléphone invalide.' });
@@ -687,6 +705,8 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     const joursFermes = (settings.jours_fermes || '').split(',').filter(Boolean).map(Number);
     if (joursFermes.includes(weekdayIndex(date))) return res.status(409).json({ error: 'Jour fermé' });
     if (await isDateBlocked(date)) return res.status(409).json({ error: 'Date indisponible' });
+
+    if (dayIsOver(date, SL.slotParams(settings))) return res.status(409).json({ code: 'JOUR_TERMINE', error: 'La journée d’aujourd’hui est terminée : il n’y a plus d’horaire possible. Choisissez un autre jour.' });
 
     const override = await getOverrideForDate(date);
     const eff = effectiveForDate(settings, override);
@@ -755,18 +775,24 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
             respId = [...slot.responsables].sort((a, b) => (n[a.id] || 0) - (n[b.id] || 0) || a.id - b.id)[0].id;
           }
           if (respId < 0) return res.status(503).json({ error: 'Aucun responsable configuré : réservation impossible pour le moment.' });
+        } else if (sp.clientResp && req.body.responsable_id) {
+          // Sans heure, mais le visiteur a choisi son responsable : il doit recevoir ce jour-là
+          const wanted = Number(req.body.responsable_id);
+          const rs = await responsablesForDate(conn, date, settings);
+          if (!rs.some((r) => r.id === wanted)) return res.status(409).json({ error: 'Ce responsable ne reçoit pas ce jour-là. Choisissez-en un autre.' });
+          respId = wanted;
         }
         try {
           [result] = await conn.query(
-            'INSERT INTO bookings (date, nom, prenom, tel, email, status, cancel_token, heure_debut, duree, responsable_id) VALUES (?, ?, ?, ?, ?, "pending", ?, ?, ?, ?)',
-            [date, nom, prenom, tel, email, cancelToken, heure, heure ? sp.duree : null, respId]
+            'INSERT INTO bookings (date, nom, prenom, tel, email, civilite, status, cancel_token, heure_debut, duree, responsable_id) VALUES (?, ?, ?, ?, ?, ?, "pending", ?, ?, ?, ?)',
+            [date, nom, prenom, tel, email, civilite, cancelToken, heure, heure ? sp.duree : null, respId]
           );
         } catch (e) {
           // Garde-fou en base (unicité responsable + date + heure) : ne devrait jamais arriver grâce au verrou
           if (e.code === 'ER_DUP_ENTRY') return res.status(409).json({ code: 'CRENEAU_PRIS', error: `Ce créneau (${heure}) vient d'être réservé. Choisissez un autre horaire.` });
           throw e;
         }
-        if (respId) [[assigned]] = await conn.query('SELECT nom, email FROM responsables WHERE id = ?', [respId]);
+        if (respId) [[assigned]] = await conn.query('SELECT nom, email, civilite FROM responsables WHERE id = ?', [respId]);
         heureChoisie = heure;
         return true;
     });
@@ -777,6 +803,9 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     const dateLabel = formatDate(date);
     // Versions échappées pour les emails HTML (le texte brut garde les valeurs telles quelles)
     const h = { nom: escHtml(nom), prenom: escHtml(prenom), tel: escHtml(tel), email: escHtml(email) };
+    const client = withCiv(civilite, `${prenom} ${nom}`);             // « Mme Aïcha Koné »
+    const bonjour = salutation(civilite, prenom, nom);                // « Madame Koné »
+    const respLabel = assigned ? withCiv(assigned.civilite, assigned.nom) : '';
 
     // Email automatique au responsable : celui attribué au créneau, sinon celui du jour (règle spéciale), sinon le général
     const notifEmail = (assigned && assigned.email) || eff.responsable_email;
@@ -785,10 +814,11 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     if (notifEmail) {
       const htmlContent = htmlTemplate('Nouvelle demande de rendez-vous', `
         <h2>🔔 Nouvelle demande de rendez-vous</h2>
+        ${assigned ? `<p>Bonjour <strong>${escHtml(salutation(assigned.civilite, assigned.nom, assigned.nom))}</strong>,</p>` : ''}
         <p>Une nouvelle demande de rendez-vous a été enregistrée et nécessite votre attention.</p>
         <div class="info-box">
-          <div class="info-row"><span class="info-label">Date :</span><span class="info-value"><strong>${quand}</strong></span></div>${assigned ? `<div class="info-row"><span class="info-label">Responsable :</span><span class="info-value">${escHtml(assigned.nom)}</span></div>` : ''}
-          <div class="info-row"><span class="info-label">Nom :</span><span class="info-value">${h.nom} ${h.prenom}</span></div>
+          <div class="info-row"><span class="info-label">Date :</span><span class="info-value"><strong>${quand}</strong></span></div>${assigned ? `<div class="info-row"><span class="info-label">Responsable :</span><span class="info-value">${escHtml(respLabel)}</span></div>` : ''}
+          <div class="info-row"><span class="info-label">Client :</span><span class="info-value">${escHtml(client)}</span></div>
           <div class="info-row"><span class="info-label">Téléphone :</span><span class="info-value">${h.tel}</span></div>
           <div class="info-row"><span class="info-label">Email :</span><span class="info-value">${h.email}</span></div>
         </div>
@@ -798,7 +828,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
         notifEmail,
         `Nouvelle demande de rendez-vous - ${quand}`,
         htmlContent,
-        `Une nouvelle demande a été enregistrée.\n\nDate : ${quand}${assigned ? `\nResponsable : ${assigned.nom}` : ''}\nNom : ${nom} ${prenom}\nTéléphone : ${tel}\nEmail : ${email}\n\nAccepter ou refuser cette demande : ${adminBookingUrl(req, result.insertId)}`
+        `${assigned ? `Bonjour ${salutation(assigned.civilite, assigned.nom, assigned.nom)},\n\n` : ''}Une nouvelle demande a été enregistrée.\n\nDate : ${quand}${assigned ? `\nResponsable : ${respLabel}` : ''}\nClient : ${client}\nTéléphone : ${tel}\nEmail : ${email}\n\nAccepter ou refuser cette demande : ${adminBookingUrl(req, result.insertId)}`
       ) };
     } else {
       console.warn(`Aucun email responsable configuré pour le ${dateLabel} (ni surcharge ni réglage global) : notification non envoyée.`);
@@ -806,8 +836,8 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     // Accusé de réception au client
     const clientHtml = htmlTemplate('Demande de rendez-vous reçue', `
       <h2>✅ Votre demande a bien été enregistrée</h2>
-      <p>Bonjour <strong>${h.prenom}</strong>,</p>
-      <p>Votre demande de rendez-vous pour le <strong>${quand}</strong> a bien été enregistrée et est en attente de confirmation.</p>
+      <p>Bonjour <strong>${escHtml(bonjour)}</strong>,</p>
+      <p>Votre demande de rendez-vous pour le <strong>${quand}</strong>${respLabel ? ` avec <strong>${escHtml(respLabel)}</strong>` : ''} a bien été enregistrée et est en attente de confirmation.</p>
       <div class="info-box">
         <p>Vous recevrez un email dès que votre demande sera <strong>acceptée</strong> ou <strong>refusée</strong>.</p>
       </div>
@@ -818,12 +848,12 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
       email,
       `Demande de rendez-vous reçue - ${quand}`,
       clientHtml,
-      `Bonjour ${prenom},\n\nVotre demande de rendez-vous pour le ${quand} a bien été enregistrée et est en attente de confirmation.\nVous recevrez un email dès qu'elle sera acceptée ou refusée.\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${cancelUrl}\n\nMerci.`
+      `Bonjour ${bonjour},\n\nVotre demande de rendez-vous pour le ${quand}${respLabel ? ` avec ${respLabel}` : ''} a bien été enregistrée et est en attente de confirmation.\nVous recevrez un email dès qu'elle sera acceptée ou refusée.\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${cancelUrl}\n\nMerci.`
     ) };
 
     res.status(201).json({
-      id: result.insertId, date, nom, prenom, tel, email, status: 'pending',
-      heure: heureChoisie, responsable: assigned ? assigned.nom : null,
+      id: result.insertId, date, civilite, nom, prenom, tel, email, status: 'pending',
+      heure: heureChoisie, responsable: assigned ? respLabel : null,
       emailClientEnvoye: clientMail.ok,
       emailResponsableEnvoye: responsableMail.ok,
     });
@@ -1107,16 +1137,17 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
   publish('public', 'planning'); publish('admin', 'bookings');
   const dateLabel = formatDate(booking.date);
   const hb = { nom: escHtml(booking.nom), prenom: escHtml(booking.prenom), tel: escHtml(booking.tel), email: escHtml(booking.email) };
+  const bonjour = salutation(booking.civilite, booking.prenom, booking.nom), clientLabel = withCiv(booking.civilite, `${booking.prenom} ${booking.nom}`);
   const subject = status === 'accepted' ? `Rendez-vous confirmé - ${dateLabel}` : `Rendez-vous refusé - ${dateLabel}`;
   
   // Récupérer les infos du responsable final
   let responsableInfo = '';
   let responsableNom = '';
   if (status === 'accepted' && finalResponsableId) {
-    const [[resp]] = await pool.query('SELECT nom, email FROM responsables WHERE id = ?', [finalResponsableId]);
+    const [[resp]] = await pool.query('SELECT nom, email, civilite FROM responsables WHERE id = ?', [finalResponsableId]);
     if (resp) {
-      responsableInfo = `<div class="info-row"><span class="info-label">Responsable :</span><span class="info-value">${escHtml(resp.nom)}</span></div>`;
-      responsableNom = resp.nom;
+      responsableNom = withCiv(resp.civilite, resp.nom);
+      responsableInfo = `<div class="info-row"><span class="info-label">Responsable :</span><span class="info-value">${escHtml(responsableNom)}</span></div>`;
     }
   }
   
@@ -1127,7 +1158,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
     
     htmlContent = htmlTemplate('Rendez-vous confirmé', `
       <h2>✅ Votre rendez-vous est confirmé</h2>
-      <p>Bonjour <strong>${hb.prenom}</strong>,</p>
+      <p>Bonjour <strong>${escHtml(bonjour)}</strong>,</p>
       <p>Nous avons le plaisir de vous confirmer votre rendez-vous prévu le <strong>${dateLabel}</strong>.</p>
       <div class="info-box">
         <div class="info-row"><span class="info-label">Date :</span><span class="info-value">${dateLabel}</span></div>
@@ -1139,7 +1170,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
       <p>Nous vous remercions de votre confiance et nous attendons avec plaisir.</p>
       <p>À très bientôt !</p>
     `);
-    textContent = `Bonjour ${booking.prenom},\n\nVotre rendez-vous du ${dateLabel}${heureLabel ? ` à ${heureLabel}` : ''}${dureeLabel ? ` (${dureeLabel})` : ''}${responsableNom ? ` avec ${responsableNom}` : ''} est confirmé. À bientôt.${booking.cancel_token ? `\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${publicBaseUrl(req)}/annuler/${booking.cancel_token}` : ''}`;
+    textContent = `Bonjour ${bonjour},\n\nVotre rendez-vous du ${dateLabel}${heureLabel ? ` à ${heureLabel}` : ''}${dureeLabel ? ` (${dureeLabel})` : ''}${responsableNom ? ` avec ${responsableNom}` : ''} est confirmé. À bientôt.${booking.cancel_token ? `\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${publicBaseUrl(req)}/annuler/${booking.cancel_token}` : ''}`;
     
     // Envoyer un email à l'administrateur avec les données finales
     const effJour = effectiveForDate(await getSettings(), await getOverrideForDate(booking.date));
@@ -1148,7 +1179,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
         <h2>📅 Nouveau rendez-vous accepté</h2>
         <p>Un rendez-vous a été accepté avec les détails suivants :</p>
         <div class="info-box">
-          <div class="info-row"><span class="info-label">Client :</span><span class="info-value">${hb.prenom} ${hb.nom}</span></div>
+          <div class="info-row"><span class="info-label">Client :</span><span class="info-value">${escHtml(clientLabel)}</span></div>
           <div class="info-row"><span class="info-label">Téléphone :</span><span class="info-value">${hb.tel}</span></div>
           <div class="info-row"><span class="info-label">Email :</span><span class="info-value">${hb.email}</span></div>
           <div class="info-row"><span class="info-label">Date :</span><span class="info-value">${dateLabel}</span></div>
@@ -1158,13 +1189,13 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
         </div>
         ${adminButtonHtml(adminBookingUrl(req, booking.id), 'Voir ce rendez-vous dans l’espace admin')}
       `);
-      const adminText = `Nouveau rendez-vous accepté :\nClient: ${booking.prenom} ${booking.nom}\nTel: ${booking.tel}\nEmail: ${booking.email}\nDate: ${dateLabel}${heureLabel ? `\nHeure: ${heureLabel}` : ''}${dureeLabel ? `\nDurée: ${dureeLabel}` : ''}${responsableNom ? `\nResponsable: ${responsableNom}` : ''}\n\nVoir dans l'espace admin : ${adminBookingUrl(req, booking.id)}`;
-      queueMail(effJour.responsable_email, `Rendez-vous accepté - ${booking.prenom} ${booking.nom}`, adminHtml, adminText);
+      const adminText = `Nouveau rendez-vous accepté :\nClient: ${clientLabel}\nTel: ${booking.tel}\nEmail: ${booking.email}\nDate: ${dateLabel}${heureLabel ? `\nHeure: ${heureLabel}` : ''}${dureeLabel ? `\nDurée: ${dureeLabel}` : ''}${responsableNom ? `\nResponsable: ${responsableNom}` : ''}\n\nVoir dans l'espace admin : ${adminBookingUrl(req, booking.id)}`;
+      queueMail(effJour.responsable_email, `Rendez-vous accepté - ${clientLabel}`, adminHtml, adminText);
     }
   } else {
     htmlContent = htmlTemplate('Rendez-vous refusé', `
       <h2>❌ Votre demande de rendez-vous n'a pas pu être acceptée</h2>
-      <p>Bonjour <strong>${hb.prenom}</strong>,</p>
+      <p>Bonjour <strong>${escHtml(bonjour)}</strong>,</p>
       <p>Nous sommes désolés de vous informer que votre demande de rendez-vous pour le <strong>${dateLabel}</strong> n'a pas pu être acceptée.</p>
       <div class="info-box">
         <p>Cette décision peut être due à un agenda complet ou à une indisponibilité.</p>
@@ -1172,7 +1203,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
       <p>N'hésitez pas à choisir une autre date disponible dans notre calendrier.</p>
       <p>Nous restons à votre disposition.</p>
     `);
-    textContent = `Bonjour ${booking.prenom},\n\nNous sommes désolés, votre demande de rendez-vous du ${dateLabel} n'a pas pu être acceptée. N'hésitez pas à choisir une autre date.`;
+    textContent = `Bonjour ${bonjour},\n\nNous sommes désolés, votre demande de rendez-vous du ${dateLabel} n'a pas pu être acceptée. N'hésitez pas à choisir une autre date.`;
   }
   
   queueMail(booking.email, subject, htmlContent, textContent);
@@ -1244,26 +1275,32 @@ app.get('/api/admin/responsables', asyncHandler(async (req, res) => {
   const settings = await getSettings();
   // Le responsable général des Réglages a toujours sa fiche
   if (settings.responsable_nom || settings.responsable_email) await ensureResponsable(pool, settings.responsable_nom, settings.responsable_email);
-  const [rows] = await pool.query('SELECT id, nom, email, actif, version FROM responsables ORDER BY actif DESC, nom ASC');
+  const [rows] = await pool.query('SELECT id, nom, email, civilite, actif, version FROM responsables ORDER BY actif DESC, nom ASC');
   const today = todayIso();
   const [n] = await pool.query("SELECT responsable_id, COUNT(*) n FROM bookings WHERE date >= ? AND status IN ('pending','accepted') GROUP BY responsable_id", [today]);
   const m = Object.fromEntries(n.map((x) => [x.responsable_id, Number(x.n)]));
-  res.json(rows.map((r) => ({ ...r, actif: !!r.actif, a_venir: m[r.id] || 0 })));
+  // Responsable général des Réglages : sa suppression est bloquée tant qu'il n'est pas remplacé
+  const gEmail = (settings.responsable_email || '').toLowerCase();
+  const isGeneral = (r) => (gEmail ? (r.email || '').toLowerCase() === gEmail : !!settings.responsable_nom && r.nom === settings.responsable_nom);
+  res.json(rows.map((r) => ({ ...r, actif: !!r.actif, a_venir: m[r.id] || 0, general: isGeneral(r) })));
 }));
-function validResp(b) {
+// creation = true : la civilité est obligatoire (une fiche ancienne sans civilité reste modifiable)
+function validResp(b, creation) {
   const nom = String(b.nom ?? '').trim(), email = String(b.email ?? '').trim().toLowerCase();
+  const civilite = String(b.civilite ?? '').trim();
   if (!nom || nom.length > 120) return { error: 'Nom du responsable obligatoire (120 caractères max).' };
   if (email && (email.length > 190 || !V.EMAIL_RX.test(email))) return { error: 'Email du responsable invalide.' };
-  return { value: { nom, email } };
+  if (civilite ? !CIVS.includes(civilite) : creation) return { error: 'Choisissez Monsieur ou Madame pour ce responsable.' };
+  return { value: { nom, email, civilite: civilite || null } };
 }
 app.post('/api/admin/responsables', asyncHandler(async (req, res) => {
-  const v = validResp(req.body || {});
+  const v = validResp(req.body || {}, true);
   if (v.error) return res.status(400).json({ error: v.error });
   if (v.value.email) {
     const [d] = await pool.query('SELECT id FROM responsables WHERE LOWER(email) = ?', [v.value.email]);
     if (d.length) return res.status(409).json({ error: 'Un responsable avec cet email existe déjà.' });
   }
-  const [r] = await pool.query('INSERT INTO responsables (nom, email, actif) VALUES (?, ?, TRUE)', [v.value.nom, v.value.email]);
+  const [r] = await pool.query('INSERT INTO responsables (nom, email, civilite, actif) VALUES (?, ?, ?, TRUE)', [v.value.nom, v.value.email, v.value.civilite]);
   publish('admin', 'responsables'); publish('public', 'planning');
   res.status(201).json({ id: r.insertId, ...v.value, actif: true, version: 1 });
 }));
@@ -1279,7 +1316,9 @@ app.put('/api/admin/responsables/:id', asyncHandler(async (req, res) => {
     const [d] = await pool.query('SELECT id FROM responsables WHERE LOWER(email) = ? AND id <> ?', [v.value.email, id]);
     if (d.length) return res.status(409).json({ error: 'Un autre responsable utilise déjà cet email.' });
   }
-  const [r] = await pool.query('UPDATE responsables SET nom = ?, email = ?, actif = ?, version = version + 1 WHERE id = ? AND version = ?', [v.value.nom, v.value.email, actif, id, version]);
+  // Civilité absente de la requête (ex. bouton Activer/Désactiver d'une ancienne page) : on garde celle en base
+  const [r] = await pool.query('UPDATE responsables SET nom = ?, email = ?, civilite = IF(? = 1, ?, civilite), actif = ?, version = version + 1 WHERE id = ? AND version = ?',
+    [v.value.nom, v.value.email, 'civilite' in (req.body || {}) ? 1 : 0, v.value.civilite, actif, id, version]);
   if (!r.affectedRows) return conflictOr404(res, 'responsables', id);
   const [[c]] = await pool.query("SELECT COUNT(*) n FROM bookings WHERE responsable_id = ? AND date >= ? AND status IN ('pending','accepted')", [id, todayIso()]);
   publish('admin', 'responsables'); publish('public', 'planning');
@@ -1537,6 +1576,7 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
   const dateLabel = formatDate(b.date);
   const heure = b.status === 'accepted' && b.heure_debut ? String(b.heure_debut).slice(0, 5) : '';
   const hb = { nom: escHtml(b.nom), prenom: escHtml(b.prenom), tel: escHtml(b.tel), email: escHtml(b.email) };
+  const clientLabel = withCiv(b.civilite, `${b.prenom} ${b.nom}`), bonjour = salutation(b.civilite, b.prenom, b.nom);
 
   // Prévenir le responsable du jour : rien à faire de son côté, la place est déjà libérée
   const eff = effectiveForDate(await getSettings(), await getOverrideForDate(b.date));
@@ -1548,13 +1588,13 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
         <h2>🚫 Rendez-vous annulé par le client</h2>
         <p>Le client a annulé lui-même son rendez-vous. <strong>Aucune action n'est nécessaire</strong> : la place a été libérée automatiquement dans le calendrier.</p>
         <div class="info-box">
-          <div class="info-row"><span class="info-label">Client :</span><span class="info-value">${hb.prenom} ${hb.nom}</span></div>
+          <div class="info-row"><span class="info-label">Client :</span><span class="info-value">${escHtml(clientLabel)}</span></div>
           <div class="info-row"><span class="info-label">Téléphone :</span><span class="info-value">${hb.tel}</span></div>
           <div class="info-row"><span class="info-label">Email :</span><span class="info-value">${hb.email}</span></div>
           <div class="info-row"><span class="info-label">Date :</span><span class="info-value">${dateLabel}${heure ? ' à ' + heure : ''}</span></div>
         </div>
         ${adminButtonHtml(adminBookingUrl(req, b.id), 'Voir dans l’espace admin')}`),
-      `Rendez-vous annulé par le client (aucune action nécessaire, la place est libérée).\nClient : ${b.prenom} ${b.nom}\nTél : ${b.tel}\nEmail : ${b.email}\nDate : ${dateLabel}${heure ? ' à ' + heure : ''}\n\nVoir dans l'espace admin : ${adminBookingUrl(req, b.id)}`
+      `Rendez-vous annulé par le client (aucune action nécessaire, la place est libérée).\nClient : ${clientLabel}\nTél : ${b.tel}\nEmail : ${b.email}\nDate : ${dateLabel}${heure ? ' à ' + heure : ''}\n\nVoir dans l'espace admin : ${adminBookingUrl(req, b.id)}`
     );
   }
   // Confirmation au client
@@ -1563,10 +1603,10 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
     `Rendez-vous annulé - ${dateLabel}`,
     htmlTemplate('Rendez-vous annulé', `
       <h2>Votre rendez-vous est annulé</h2>
-      <p>Bonjour <strong>${hb.prenom}</strong>,</p>
+      <p>Bonjour <strong>${escHtml(bonjour)}</strong>,</p>
       <p>Votre rendez-vous du <strong>${dateLabel}${heure ? ' à ' + heure : ''}</strong> a bien été annulé. Merci d'avoir libéré votre place.</p>
       <p>Vous pouvez faire une nouvelle demande à tout moment sur notre site.</p>`),
-    `Bonjour ${b.prenom},\n\nVotre rendez-vous du ${dateLabel}${heure ? ' à ' + heure : ''} a bien été annulé. Merci d'avoir libéré votre place.`
+    `Bonjour ${bonjour},\n\nVotre rendez-vous du ${dateLabel}${heure ? ' à ' + heure : ''} a bien été annulé. Merci d'avoir libéré votre place.`
   );
 
   res.json({ ok: true, ...publicBooking({ ...b, status: 'cancelled' }) });

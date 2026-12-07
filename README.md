@@ -14,7 +14,7 @@ notifications email automatiques (Nodemailer), base de données MySQL, à déplo
 ### 1. Le principe
 
 1. Le visiteur choisit un **jour disponible** dans le calendrier et remplit un formulaire
-   (nom, prénom, téléphone, email). Pour le téléphone, il choisit l'**indicatif de son pays**
+   (**Monsieur / Madame** obligatoire, nom, prénom, téléphone, email). Pour le téléphone, il choisit l'**indicatif de son pays**
    dans une liste de 207 pays (**Bénin +229 présélectionné**) puis tape son numéro local.
 2. Il envoie une **demande**. Ce n'est pas encore un rendez-vous confirmé.
 3. Le responsable reçoit un email, puis **accepte** ou **refuse** la demande depuis l'espace
@@ -22,8 +22,19 @@ notifications email automatiques (Nodemailer), base de données MySQL, à déplo
 4. Le visiteur reçoit un email dans les deux cas. En cas d'acceptation, l'email indique
    **l'heure**, la **durée** et le **responsable** du rendez-vous.
 
-Le visiteur ne choisit donc qu'un **jour**. C'est le responsable qui fixe l'heure au moment
-d'accepter.
+Par défaut, le visiteur ne choisit qu'un **jour**, et c'est le responsable qui fixe l'heure au
+moment d'accepter. Trois réglages **indépendants** (*Créneaux & responsables*) changent ce
+fonctionnement. On peut activer l'un sans l'autre :
+
+| Réglage | Effet |
+|---|---|
+| **Séparation automatique** | En acceptant, l'admin doit respecter la durée, l'écart et les horaires réglés. |
+| **Le client choisit son heure** | Le visiteur voit les créneaux libres (calculés avec la durée, l'écart et les horaires) et en réserve un, même sans séparation automatique. |
+| **Le client choisit son responsable** | Le visiteur choisit parmi les responsables du jour (et libres à l'heure choisie s'il choisit aussi l'heure), même sans choisir d'heure. Sinon, le moins chargé est attribué. |
+
+**Civilité** : le visiteur et chaque responsable ont une civilité (M. / Mme). Les emails disent
+« Bonjour Madame Koné », « Client : M. Awa Diallo », « avec Mme Koné ». Les responsables créés
+avant cette option affichent « civilité à choisir (✎) » : cliquez sur le crayon pour la compléter.
 
 ### 2. Les places disponibles
 
@@ -35,6 +46,7 @@ d'accepter.
 | **Jour « Complet »** | Le jour ne peut plus être demandé. Le calendrier public affiche le nombre de **places restantes** (« 2 places », « 1 place » en orange, « Complet »). |
 | **Demandes simultanées** | Si plusieurs personnes valident au même instant pour la dernière place, **une seule** l'obtient. Les autres reçoivent « Journée complète ». |
 | **Dates passées** | Impossible de demander une date passée. Le jour même reste possible tant qu'il reste de la place. |
+| **Jour « Terminé »** (orange) | Aujourd'hui, si des horaires sont utilisés (séparation automatique ou choix de l'heure) et que l'heure du dernier créneau est passée. Ce n'est pas « Complet » : il n'y a simplement plus d'horaire possible aujourd'hui. |
 | **Heure de référence** | Heure du Bénin pour toutes les dates et tous les délais. |
 
 ### 3. Jours fermés et exceptions
@@ -117,7 +129,8 @@ avec ses boutons Accepter / Refuser. Si le responsable n'est pas connecté, il t
 puis arrive directement sur la demande.
 
 Le **responsable** qui reçoit les emails est celui de la **règle spéciale** du jour s'il y en a
-une, sinon le **responsable général** (*Réglages généraux*). **Si aucun email de responsable
+une, sinon le **responsable général** (*Réglages généraux*). Le responsable général ne peut pas
+être supprimé (poubelle grisée) tant qu'il n'est pas remplacé dans *Réglages généraux*. **Si aucun email de responsable
 n'est renseigné, personne n'est prévenu des nouvelles demandes.**
 
 ### 8. Accès à l'administration

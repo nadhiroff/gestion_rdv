@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS responsables (
   id INT AUTO_INCREMENT PRIMARY KEY,
   nom VARCHAR(255) NOT NULL,
   email VARCHAR(255) NOT NULL,
+  civilite ENUM('M','Mme') NULL, -- Monsieur / Madame
   actif BOOLEAN DEFAULT TRUE,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_actif (actif)
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   tel VARCHAR(50) NOT NULL,
   email VARCHAR(255) NOT NULL,
   status ENUM('pending','accepted','rejected','cancelled') NOT NULL DEFAULT 'pending', -- cancelled = annulé par le client
+  civilite ENUM('M','Mme') NULL, -- Monsieur / Madame (formule de politesse des emails)
   heure_debut TIME NULL,                 -- Heure de début du rendez-vous (ex: '14:30')
   duree INT NULL,                        -- Durée en minutes (ex: 60 pour 1h)
   responsable_id INT NULL,               -- ID du responsable assigné

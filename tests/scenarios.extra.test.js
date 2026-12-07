@@ -32,18 +32,18 @@ const waitFor = async (b, expr, ms = 8000) => { const t = Date.now(); while (Dat
 
     console.log('Saisies extrêmes et caractères spéciaux');
     const base = { date: '2028-06-06', tel: '+229 0144556677', email: 'x1@example.invalid' };
-    ok((await call('POST', '/bookings', { ...base, nom: 'A'.repeat(81), prenom: 'B' })).s === 400, 'nom de 81 caractères → 400');
-    ok((await call('POST', '/bookings', { ...base, nom: 'TESTX', prenom: 'B', email: 'a'.repeat(120) + '@x.io' })).s === 400, 'email de plus de 120 caractères → 400');
-    ok((await call('POST', '/bookings', { ...base, nom: 'TESTX', prenom: 'B', tel: '<script>' })).s === 400, 'téléphone avec balises → 400');
-    ok((await call('POST', '/bookings', { ...base, date: '2028-13-45', nom: 'TESTX', prenom: 'B' })).s === 400, 'date impossible → 400');
-    const uni = await call('POST', '/bookings', { ...base, nom: 'TESTX-Ñúñez Ōkafor', prenom: "Aïcha-Zoé d'Arc 🙂", email: 'uni@example.invalid' });
+    ok((await call('POST', '/bookings', { civilite: 'Mme', ...base, nom: 'A'.repeat(81), prenom: 'B' })).s === 400, 'nom de 81 caractères → 400');
+    ok((await call('POST', '/bookings', { civilite: 'Mme', ...base, nom: 'TESTX', prenom: 'B', email: 'a'.repeat(120) + '@x.io' })).s === 400, 'email de plus de 120 caractères → 400');
+    ok((await call('POST', '/bookings', { civilite: 'Mme', ...base, nom: 'TESTX', prenom: 'B', tel: '<script>' })).s === 400, 'téléphone avec balises → 400');
+    ok((await call('POST', '/bookings', { civilite: 'Mme', ...base, date: '2028-13-45', nom: 'TESTX', prenom: 'B' })).s === 400, 'date impossible → 400');
+    const uni = await call('POST', '/bookings', { civilite: 'Mme', ...base, nom: 'TESTX-Ñúñez Ōkafor', prenom: "Aïcha-Zoé d'Arc 🙂", email: 'uni@example.invalid' });
     ok(uni.s === 201, 'noms accentués, apostrophe et émoji acceptés');
-    ok((await call('POST', '/bookings', { ...base, nom: 'TESTX', prenom: 'Robot', email: 'bot@example.invalid', site_web: 'http://spam.example' })).s === 400, 'robot (champ piège rempli) → refusé');
+    ok((await call('POST', '/bookings', { civilite: 'Mme', ...base, nom: 'TESTX', prenom: 'Robot', email: 'bot@example.invalid', site_web: 'http://spam.example' })).s === 400, 'robot (champ piège rempli) → refusé');
 
     console.log('Fuseau horaire Africa/Porto-Novo et passage à minuit');
     const fmt = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Porto-Novo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
     const hier = fmt(new Date(Date.now() - 86400e3));
-    ok((await call('POST', '/bookings', { ...base, date: hier, nom: 'TESTX', prenom: 'Hier', email: 'hier@example.invalid' })).s === 400, `hier (heure du Bénin, ${hier}) → « Date passée »`);
+    ok((await call('POST', '/bookings', { civilite: 'Mme', ...base, date: hier, nom: 'TESTX', prenom: 'Hier', email: 'hier@example.invalid' })).s === 400, `hier (heure du Bénin, ${hier}) → « Date passée »`);
     const p = SL.slotParams({ sep_active: 1, duree_rdv: 30, ecart_min: 0, heure_ouverture: '08:00', heure_fermeture: '23:59' });
     ok(SL.grid(p).slice(-1)[0] === SL.toMin('23:00'), 'dernier créneau avant minuit : 23:00–23:30 (pas de créneau qui déborde sur le lendemain)');
     ok(SL.freeSlots(p, [], [{ id: 1 }], { minStart: SL.toMin('23:45') }).length === 0, 'aujourd’hui après 23:45 → plus aucun créneau proposé');
@@ -66,7 +66,7 @@ const waitFor = async (b, expr, ms = 8000) => { const t = Date.now(); while (Dat
     await waitFor(vis, 'socketOk');
     const avant = await vis.eval(`return state.monthData.days.find(d=>d.date==='2028-06-08').restant`);
     await vis.eval(`socket.io.opts.reconnection=false; socket.disconnect(); return true;`);
-    await call('POST', '/bookings', { date: '2028-06-08', nom: 'TESTX', prenom: 'PendantCoupure', tel: '+229 0144000001', email: 'coupure@example.invalid' });
+    await call('POST', '/bookings', { civilite: 'Mme', date: '2028-06-08', nom: 'TESTX', prenom: 'PendantCoupure', tel: '+229 0144000001', email: 'coupure@example.invalid' });
     await sleep(800);
     const pendant = await vis.eval(`return state.monthData.days.find(d=>d.date==='2028-06-08').restant`);
     ok(pendant === avant, `pendant la coupure, la page n’a pas reçu l’information (${pendant})`);
@@ -76,12 +76,12 @@ const waitFor = async (b, expr, ms = 8000) => { const t = Date.now(); while (Dat
 
     console.log('Règle spéciale ajoutée sur un jour déjà partiellement réservé');
     const DP = '2028-06-13';
-    for (const k of [1, 2]) await call('POST', '/bookings', { date: DP, nom: 'TESTX', prenom: 'Part' + k, tel: '+229 01450000' + k + '0', email: `part${k}@example.invalid` });
+    for (const k of [1, 2]) await call('POST', '/bookings', { civilite: 'Mme', date: DP, nom: 'TESTX', prenom: 'Part' + k, tel: '+229 01450000' + k + '0', email: `part${k}@example.invalid` });
     const A2 = await adminClient(); // la session A a été expirée volontairement plus haut
     const ovr = await A2.call('POST', '/admin/date-overrides', { date_debut: DP, max_par_jour: 1, responsable_nom: 'TESTX-Resp', responsable_email: 'testx-resp@example.invalid', motif: '__TESTX__' });
     const [[{ nDP }]] = await db.query("SELECT COUNT(*) nDP FROM bookings WHERE date=? AND nom='TESTX' AND status IN ('pending','accepted')", [DP]);
     ok(ovr.s === 201 && nDP === 2, 'maximum abaissé à 1 alors que 2 demandes existent : les 2 demandes sont conservées');
-    ok((await call('POST', '/bookings', { date: DP, nom: 'TESTX', prenom: 'Part3', tel: '+229 0145000030', email: 'part3@example.invalid' })).s === 409, '… et aucune nouvelle demande n’est acceptée ce jour-là (journée complète)');
+    ok((await call('POST', '/bookings', { civilite: 'Mme', date: DP, nom: 'TESTX', prenom: 'Part3', tel: '+229 0145000030', email: 'part3@example.invalid' })).s === 409, '… et aucune nouvelle demande n’est acceptée ce jour-là (journée complète)');
     const mDP = (await call('GET', '/public/month?year=2028&month=5')).j.days.find((d) => d.date === DP);
     ok(mDP.status === 'complet' && mDP.restant === 0, 'le calendrier affiche « Complet » (jamais un nombre de places négatif)');
     await db.query("DELETE FROM date_overrides WHERE motif='__TESTX__'");
@@ -92,7 +92,7 @@ const waitFor = async (b, expr, ms = 8000) => { const t = Date.now(); while (Dat
     await slow.goto(SITE + '/');
     await slow.eval(`state.cursor={year:2028,month:5}; await loadMonth(); selectDay('2028-06-14'); return true;`);
     await sleep(800);
-    await slow.eval(`const set=(id,v)=>{const e=document.getElementById(id); e.value=v; e.dispatchEvent(new Event('input'));}; set('f-nom','TESTX'); set('f-prenom','Lent'); set('f-tel','0145000077'); set('f-email','lent@example.invalid'); return true;`);
+    await slow.eval(`const set=(id,v)=>{const e=document.getElementById(id); e.value=v; e.dispatchEvent(new Event('input'));}; document.querySelector('[data-civ="form"] button').click(); set('f-nom','TESTX'); set('f-prenom','Lent'); set('f-tel','0145000077'); set('f-email','lent@example.invalid'); return true;`);
     await slow.send('Network.enable');
     await slow.send('Network.emulateNetworkConditions', { offline: false, latency: 2000, downloadThroughput: 50000, uploadThroughput: 20000 });
     await slow.eval(`submitBooking(); return true;`);
@@ -104,7 +104,7 @@ const waitFor = async (b, expr, ms = 8000) => { const t = Date.now(); while (Dat
     await sleep(3000);
     const [[{ nLent }]] = await db.query("SELECT COUNT(*) nLent FROM bookings WHERE email='lent@example.invalid'");
     ok(nLent <= 1, `actualisation pendant l’envoi : ${nLent} demande enregistrée (jamais de doublon)`);
-    const renvoi = await call('POST', '/bookings', { date: '2028-06-14', nom: 'TESTX', prenom: 'Lent', tel: '+229 0145000077', email: 'lent@example.invalid' });
+    const renvoi = await call('POST', '/bookings', { civilite: 'Mme', date: '2028-06-14', nom: 'TESTX', prenom: 'Lent', tel: '+229 0145000077', email: 'lent@example.invalid' });
     ok(nLent === 1 ? renvoi.s === 409 : renvoi.s === 201, `nouvel envoi après l’actualisation → ${renvoi.s} (${nLent === 1 ? 'déjà enregistrée : « demande en cours »' : 'première demande enregistrée'})`);
 
     console.log('Pages sur mobile et ordinateur (aucune erreur, pas de défilement horizontal)');

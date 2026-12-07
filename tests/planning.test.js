@@ -38,11 +38,11 @@ const D = (n) => `2028-03-${String(n).padStart(2, '0')}`; // mars 2028 : aucun j
   };
   // Responsables de test : on désactive les autres le temps du test
   await db.query('UPDATE responsables SET actif = FALSE');
-  const mk = async (n) => (await A.call('POST', '/admin/responsables', { nom: 'TESTPLAN-' + n, email: `resp-${n.toLowerCase()}@example.invalid` })).j.id;
+  const mk = async (n) => (await A.call('POST', '/admin/responsables', { civilite: 'M', nom: 'TESTPLAN-' + n, email: `resp-${n.toLowerCase()}@example.invalid` })).j.id;
   const RA = await mk('A'), RB = await mk('B'), RC = await mk('C');
   const setActive = async (ids) => db.query('UPDATE responsables SET actif = (id IN (?)) WHERE nom LIKE "TESTPLAN-%"', [ids]);
   await setActive([RA]);
-  const book = (date, heure, extra = {}) => call('POST', '/bookings', { date, heure, ...person('P'), ...extra });
+  const book = (date, heure, extra = {}) => call('POST', '/bookings', { civilite: 'Mme', date, heure, ...person('P'), ...extra });
   const slotsOf = async (date) => (await call('GET', `/public/slots?date=${date}`)).j;
 
   try {
@@ -61,7 +61,7 @@ const D = (n) => `2028-03-${String(n).padStart(2, '0')}`; // mars 2028 : aucun j
 
     console.log('Un responsable : une seule personne par créneau');
     let r1 = await book(D(6), '09:00');
-    ok(r1.s === 201 && r1.j.heure === '09:00' && r1.j.responsable === 'TESTPLAN-A', 'réservation 09:00 → attribuée à A');
+    ok(r1.s === 201 && r1.j.heure === '09:00' && r1.j.responsable === 'M. TESTPLAN-A', 'réservation 09:00 → attribuée à A');
     const r2 = await book(D(6), '09:00');
     ok(r2.s === 409 && r2.j.code === 'CRENEAU_PRIS' && /vient d'être réservé/.test(r2.j.error) && Array.isArray(r2.j.slots) && !r2.j.slots.some((x) => x.heure === '09:00'), '2e personne sur 09:00 → « Ce créneau vient d’être réservé » + créneaux encore libres');
     ok(!(await slotsOf(D(6))).slots.some((x) => x.heure === '09:00'), '09:00 n’est plus proposé');
@@ -116,7 +116,7 @@ const D = (n) => `2028-03-${String(n).padStart(2, '0')}`; // mars 2028 : aucun j
     ok(JSON.stringify(before) === JSON.stringify(after), 'aucun rendez-vous existant modifié ni perdu');
     const off = await setSlots({ sep_active: false, client_choisit_heure: false });
     ok(off.s === 200 && (await slotsOf(D(22))).mode.heure === false, 'séparation désactivée → retour au choix du jour seul');
-    ok((await call('POST', '/bookings', { date: D(22), ...person('SansHeure') })).s === 201, 'demande sans heure de nouveau acceptée');
+    ok((await call('POST', '/bookings', { civilite: 'Mme', date: D(22), ...person('SansHeure') })).s === 201, 'demande sans heure de nouveau acceptée');
 
     console.log('Le client choisit son responsable');
     await setSlots({ client_choisit_responsable: true });
@@ -124,7 +124,7 @@ const D = (n) => `2028-03-${String(n).padStart(2, '0')}`; // mars 2028 : aucun j
     sl = await slotsOf(D(23));
     ok(sl.slots[0].responsables.length === 2 && sl.slots[0].responsables.every((r) => r.id && r.nom && !('email' in r)), 'créneau 08:00 : 2 responsables proposés (nom seulement, jamais l’email)');
     const cb = await book(D(23), '08:00', { responsable_id: RB });
-    ok(cb.s === 201 && cb.j.responsable === 'TESTPLAN-B', 'le client choisit B → attribué à B');
+    ok(cb.s === 201 && cb.j.responsable === 'M. TESTPLAN-B', 'le client choisit B → attribué à B');
     ok((await book(D(23), '08:00', { responsable_id: RB })).s === 409, 'B déjà pris à 08:00 → 409');
     ok((await book(D(23), '08:00', { responsable_id: RA })).s === 201, 'A encore libre à 08:00 → 201');
     ok((await book(D(23), '08:30', { responsable_id: 999999 })).s === 409, 'responsable inexistant → refusé');
@@ -133,7 +133,7 @@ const D = (n) => `2028-03-${String(n).padStart(2, '0')}`; // mars 2028 : aucun j
     await setSlots({ client_choisit_responsable: false });
     await db.query("INSERT INTO date_overrides (date_debut,date_fin,responsable_nom,responsable_email,motif) VALUES (?,?,'TESTPLAN-C','resp-c@example.invalid','__TESTPLAN__')", [D(24), D(24)]);
     const rc = await book(D(24), '09:00');
-    ok(rc.s === 201 && rc.j.responsable === 'TESTPLAN-C', 'jour avec responsable dédié C → attribué à C (même s’il n’est pas actif)');
+    ok(rc.s === 201 && rc.j.responsable === 'M. TESTPLAN-C', 'jour avec responsable dédié C → attribué à C (même s’il n’est pas actif)');
     ok((await book(D(24), '09:00')).s === 409, 'un seul responsable ce jour-là → 2e personne sur 09:00 refusée');
 
     console.log('Fermeture / blocage pendant les réservations');
@@ -166,8 +166,8 @@ const D = (n) => `2028-03-${String(n).padStart(2, '0')}`; // mars 2028 : aucun j
     ok((await A.call('PUT', `/admin/responsables/${RA}`, { nom: 'TESTPLAN-A2', email: 'resp-a@example.invalid', actif: true, version: lst.version })).s === 409, 'même modification avec l’ancienne version → 409');
     const des = await A.call('PUT', `/admin/responsables/${RA}`, { nom: 'TESTPLAN-A', email: 'resp-a@example.invalid', actif: false, version: lst.version + 1 });
     ok(des.s === 200 && /rendez-vous à venir/.test(des.j.warning || ''), 'désactivation avec rendez-vous à venir → avertissement');
-    ok((await A.call('POST', '/admin/responsables', { nom: 'X', email: 'resp-b@example.invalid' })).s === 409, 'email déjà utilisé → 409');
-    ok((await A.call('POST', '/admin/responsables', { nom: '', email: '' })).s === 400, 'nom vide → 400');
+    ok((await A.call('POST', '/admin/responsables', { civilite: 'M', nom: 'X', email: 'resp-b@example.invalid' })).s === 409, 'email déjà utilisé → 409');
+    ok((await A.call('POST', '/admin/responsables', { civilite: 'M', nom: '', email: '' })).s === 400, 'nom vide → 400');
 
     console.log('Temps réel (Socket.IO) entre clients séparés');
     const visitor = io(BASE, { path: '/socket.io', transports: ['websocket'] });

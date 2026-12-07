@@ -46,7 +46,7 @@ async function vu(stopAt) {
     const sl = await req('slots', 'GET', `/public/slots?date=${day}`);
     if (Math.random() < 0.15 && sl.j.slots && sl.j.slots.length) {
       const h = sl.j.slots[Math.floor(Math.random() * sl.j.slots.length)].heure;
-      const b = await req('book', 'POST', '/bookings', { date: day, heure: h, nom: 'TESTLOAD', prenom: 'V', tel: '+229 01 ' + (telSeq++), email: `load${telSeq}@example.invalid` });
+      const b = await req('book', 'POST', '/bookings', { civilite: 'Mme', date: day, heure: h, nom: 'TESTLOAD', prenom: 'V', tel: '+229 01 ' + (telSeq++), email: `load${telSeq}@example.invalid` });
       if (b.s === 201) tokens.push(b.j.id);
     }
     await sleep(1000 + Math.random() * 2000);

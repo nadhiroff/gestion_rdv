@@ -21,7 +21,7 @@ const plus = (n) => iso(new Date(Date.now() + n * 864e5));
   };
   await clean();
   const A = await adminClient();
-  const add = async (nom, email) => (await A.call('POST', '/admin/responsables', { nom, email })).j.id;
+  const add = async (nom, email) => (await A.call('POST', '/admin/responsables', { civilite: 'M', nom, email })).j.id;
   const exists = async (id) => (await db.query('SELECT id FROM responsables WHERE id = ?', [id]))[0].length === 1;
 
   console.log('Sans connexion admin');

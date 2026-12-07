@@ -44,7 +44,7 @@ const waitFor = async (b, expr, ms = 6000) => { const t = Date.now(); while (Dat
     const heure = await vb.eval(`
       document.querySelector('.slot-chip').click();
       const set=(id,v)=>{const e=document.getElementById(id); e.value=v; e.dispatchEvent(new Event('input'));};
-      set('f-nom','TESTRT'); set('f-prenom','Bob'); set('f-tel','0199887766'); set('f-email','rt-bob@example.invalid');
+      document.querySelector('[data-civ="form"] button').click(); set('f-nom','TESTRT'); set('f-prenom','Bob'); set('f-tel','0199887766'); set('f-email','rt-bob@example.invalid');
       await submitBooking(); return state.confirmed && state.confirmed.heure;`);
     ok(/^\d\d:\d\d$/.test(heure || ''), `visiteur B (navigateur 2) réserve ${heure} par l'interface`);
 

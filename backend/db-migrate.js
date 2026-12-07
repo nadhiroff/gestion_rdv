@@ -43,6 +43,13 @@ async function migrate(conn) {
     ip VARCHAR(64) NULL,
     INDEX idx_expires (expires_at)
   )`);
+  // 4 ter. Civilité (Monsieur / Madame) du client et du responsable : formules de politesse des emails
+  for (const t of ['bookings', 'responsables']) {
+    if (!(await columnExists(conn, t, 'civilite'))) {
+      await conn.query(`ALTER TABLE ${t} ADD COLUMN civilite ENUM('M','Mme') NULL`);
+      done.push(`${t}.civilite`);
+    }
+  }
   // 4 bis. Dernière activité réelle de l'admin : déconnexion automatique après 30 min d'inactivité
   if (!(await columnExists(conn, 'admin_sessions', 'last_active'))) {
     await conn.query('ALTER TABLE admin_sessions ADD COLUMN last_active DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');

@@ -19,14 +19,19 @@ const toHHMM = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m
 function slotParams(s) {
   return {
     active: !!Number(s.sep_active),
-    clientHeure: !!Number(s.sep_active) && !!Number(s.client_choisit_heure),
-    clientResp: !!Number(s.sep_active) && !!Number(s.client_choisit_heure) && !!Number(s.client_choisit_responsable),
+    // Trois réglages indépendants :
+    //  - active      : l'admin doit respecter durée / écart / horaires en acceptant
+    //  - clientHeure : le visiteur choisit un créneau (calculé avec durée / écart / horaires)
+    //  - clientResp  : le visiteur choisit son responsable (avec ou sans heure)
+    clientHeure: !!Number(s.client_choisit_heure),
+    clientResp: !!Number(s.client_choisit_responsable),
     duree: Number(s.duree_rdv) || 30,
     ecart: Number(s.ecart_min) || 0,
     ouverture: toMin(s.heure_ouverture) ?? 480,
     fermeture: toMin(s.heure_fermeture) ?? 1020,
     pauseDebut: toMin(s.pause_debut),
     pauseFin: toMin(s.pause_fin),
+    get grille() { return this.active || this.clientHeure; }, // les horaires comptent-ils ?
   };
 }
 
@@ -60,7 +65,7 @@ function withinHours(p, start, duree) {
 //  minStart : minutes à partir desquelles un créneau est encore réservable (aujourd'hui : maintenant)
 //  restantJour : places restantes selon le maximum par jour
 function freeSlots(p, bookings, responsables, { minStart = 0, restantJour = Infinity } = {}) {
-  if (!p.active || restantJour <= 0 || !responsables.length) return [];
+  if (!p.grille || restantJour <= 0 || !responsables.length) return [];
   const byResp = new Map(responsables.map((r) => [r.id, []]));
   for (const b of bookings) {
     if (b.heure_debut == null || !byResp.has(b.responsable_id)) continue;
@@ -70,7 +75,7 @@ function freeSlots(p, bookings, responsables, { minStart = 0, restantJour = Infi
   for (const t of grid(p)) {
     if (t < minStart) continue;
     const libres = responsables.filter((r) => !byResp.get(r.id).some(([es, ed]) => clash(t, p.duree, es, ed, p.ecart)));
-    if (libres.length) out.push({ heure: toHHMM(t), libres: libres.length, responsables: libres.map((r) => ({ id: r.id, nom: r.nom })) });
+    if (libres.length) out.push({ heure: toHHMM(t), libres: libres.length, responsables: libres.map((r) => ({ id: r.id, nom: r.label || r.nom })) });
   }
   return out;
 }
@@ -101,8 +106,6 @@ function validateSlotSettings(b) {
     if (toMin(v.pause_fin) <= toMin(v.pause_debut)) return { error: 'La fin de la pause doit être après son début.' };
     if (toMin(v.pause_debut) < toMin(v.heure_ouverture) || toMin(v.pause_fin) > toMin(v.heure_fermeture)) return { error: 'La pause doit être comprise dans les heures d’ouverture.' };
   }
-  if (v.client_choisit_heure && !v.sep_active) return { error: '« Le client choisit son heure » nécessite la séparation automatique.' };
-  if (v.client_choisit_responsable && !v.client_choisit_heure) return { error: '« Le client choisit son responsable » nécessite « Le client choisit son heure ».' };
   const p = slotParams({ ...v, sep_active: 1 });
   if (!grid(p).length) return { error: 'Avec ces horaires, aucun rendez-vous ne tient dans la journée.' };
   return { value: v };

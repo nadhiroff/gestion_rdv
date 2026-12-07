@@ -74,7 +74,7 @@ const CODE = process.env.ADMIN_CODE_TEST;
   ok(bigr.status === 413, 'corps de 50 Ko → 413');
   const malf = await fetch(BASE + '/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"nom": ' });
   ok(malf.status === 400, 'JSON mal formé → 400 (pas d’erreur 500)');
-  const inj = await call('POST', '/bookings', { date: "2027-01-01' OR '1'='1", nom: "Robert'); DROP TABLE bookings;--", prenom: 'x', tel: '+229 0100000000', email: 'inj@example.invalid' });
+  const inj = await call('POST', '/bookings', { civilite: 'Mme', date: "2027-01-01' OR '1'='1", nom: "Robert'); DROP TABLE bookings;--", prenom: 'x', tel: '+229 0100000000', email: 'inj@example.invalid' });
   ok(inj.s === 400, `injection SQL dans les champs → ${inj.s} (rejetée, aucune erreur serveur)`);
 
   console.log(`\n${pass} réussis, ${fail} échoués`);

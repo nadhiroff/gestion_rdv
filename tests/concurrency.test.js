@@ -41,7 +41,7 @@ const tel = (i) => '+229 01 ' + String(20000000 + i);
   console.log('100 personnes demandent le même jour au même instant (maximum 3)');
   const D = '2027-11-03';
   await db.query("INSERT INTO date_overrides (date_debut,date_fin,max_par_jour,motif) VALUES (?,?,3,'__TESTCONC__')", [D, D]);
-  const res = await Promise.all(Array.from({ length: 100 }, (_, i) => call('POST', '/bookings', { date: D, nom: 'TESTCONC', prenom: 'P' + i, tel: tel(1000 + i), email: `p${i}@example.invalid` })));
+  const res = await Promise.all(Array.from({ length: 100 }, (_, i) => call('POST', '/bookings', { civilite: 'Mme', date: D, nom: 'TESTCONC', prenom: 'P' + i, tel: tel(1000 + i), email: `p${i}@example.invalid` })));
   const [[{ m }]] = await db.query("SELECT COUNT(*) m FROM bookings WHERE date=? AND nom='TESTCONC' AND status IN ('pending','accepted')", [D]);
   const codes = res.reduce((o, r) => ((o[r.s] = (o[r.s] || 0) + 1), o), {});
   ok(m === 3 && codes[201] === 3, `places prises : ${m} (attendu 3) — réponses ${JSON.stringify(codes)}`);
@@ -50,12 +50,12 @@ const tel = (i) => '+229 01 ' + String(20000000 + i);
 
   console.log('Même personne depuis 5 appareils en même temps, sur 5 jours différents');
   const days = ['2027-11-08', '2027-11-09', '2027-11-10', '2027-11-11', '2027-11-12'];
-  const same = await Promise.all(days.map((d) => call('POST', '/bookings', { date: d, nom: 'TESTCONC', prenom: 'Meme', tel: tel(5000), email: 'meme@example.invalid' })));
+  const same = await Promise.all(days.map((d) => call('POST', '/bookings', { civilite: 'Mme', date: d, nom: 'TESTCONC', prenom: 'Meme', tel: tel(5000), email: 'meme@example.invalid' })));
   const [[{ k }]] = await db.query("SELECT COUNT(*) k FROM bookings WHERE email='meme@example.invalid' AND status IN ('pending','accepted')");
   ok(k === 1, `demandes enregistrées : ${k} (attendu 1) — ${same.map((r) => r.s).join(',')}`);
 
   console.log('Double clic (deux envois identiques au même instant)');
-  const dbl = await Promise.all([0, 1].map(() => call('POST', '/bookings', { date: '2027-11-15', nom: 'TESTCONC', prenom: 'Dbl', tel: tel(6000), email: 'dbl@example.invalid' })));
+  const dbl = await Promise.all([0, 1].map(() => call('POST', '/bookings', { civilite: 'Mme', date: '2027-11-15', nom: 'TESTCONC', prenom: 'Dbl', tel: tel(6000), email: 'dbl@example.invalid' })));
   const [[{ d }]] = await db.query("SELECT COUNT(*) d FROM bookings WHERE email='dbl@example.invalid'");
   ok(d === 1, `rendez-vous créés : ${d} (attendu 1) — ${dbl.map((r) => r.s).join(',')}`);
 

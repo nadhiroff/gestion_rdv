@@ -46,7 +46,8 @@ ok(/début ET la fin/.test(S.validateSlotSettings({ ...base, pause_debut: '12:00
 ok(/comprise/.test(S.validateSlotSettings({ ...base, pause_debut: '06:00', pause_fin: '07:00' }).error || ''), 'pause hors horaires → refusé');
 ok(/Durée/.test(S.validateSlotSettings({ ...base, duree_rdv: 0 }).error || ''), 'durée 0 → refusé');
 ok(/Écart/.test(S.validateSlotSettings({ ...base, ecart_min: -5 }).error || ''), 'écart négatif → refusé');
-ok(/nécessite/.test(S.validateSlotSettings({ ...base, sep_active: false }).error || ''), 'client choisit l’heure sans séparation → refusé');
+ok(!S.validateSlotSettings({ ...base, sep_active: false }).error && !S.validateSlotSettings({ ...base, client_choisit_heure: false, client_choisit_responsable: true }).error, 'réglages indépendants : heure sans séparation, responsable sans heure → acceptés');
+ok(S.freeSlots(S.slotParams({ sep_active: 0, client_choisit_heure: 1, duree_rdv: 30, ecart_min: 0, heure_ouverture: '08:00', heure_fermeture: '10:00' }), [], [{ id: 1 }]).length === 4, 'le client choisit son heure sans séparation → 4 créneaux proposés');
 ok(/aucun rendez-vous/.test(S.validateSlotSettings({ ...base, heure_ouverture: '08:00', heure_fermeture: '08:20' }).error || ''), 'journée trop courte pour un rendez-vous → refusé');
 console.log(`\n${pass} réussis, ${fail} échoués`);
 process.stdout.write('', () => process.exit(fail ? 1 : 0)); // attend l'écriture de la sortie (pipe)

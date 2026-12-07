@@ -10,7 +10,7 @@ const { dbConfig } = require(R + 'db-config');
 const { call, adminClient } = require('./lib');
 let pass = 0, fail = 0;
 const ok = (c, l) => { c ? pass++ : fail++; console.log((c ? '  ✓ ' : '  ✗ ÉCHEC ') + l); };
-const book = (date, who, extra = {}) => call('POST', '/bookings', { date, nom: 'TESTREG', prenom: who, tel: '+229 01 ' + String(10000000 + [...who].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 89999999, 7)), email: `${who.toLowerCase()}@example.invalid`, ...extra });
+const book = (date, who, extra = {}) => call('POST', '/bookings', { civilite: 'Mme', date, nom: 'TESTREG', prenom: who, tel: '+229 01 ' + String(10000000 + [...who].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 89999999, 7)), email: `${who.toLowerCase()}@example.invalid`, ...extra });
 
 (async () => {
   const db = await mysql.createConnection(dbConfig());

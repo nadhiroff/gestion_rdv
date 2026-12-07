@@ -116,7 +116,7 @@
     .badge .b-long { display: none; }
     .badge .b-short { display: block; }
     .badge .b-num { display: inline; }
-    .badge.full, .badge.off { width: 100%; }
+    .badge.full, .badge.off, .badge.done { width: 100%; }
   }
   .cal-cell.empty { visibility: hidden; }
   .cal-cell .num { font-size: 0.92rem; font-weight: 700; }
@@ -128,6 +128,14 @@
   .cal-cell.complet { background: var(--danger-soft); border-color: #F1C6C1; }
   .cal-cell.ferme, .cal-cell.passe { background: var(--closed-soft); color: var(--closed); border-color: var(--line); }
   .cal-cell.passe { opacity: .65; }
+  /* Jour sélectionné qui n'est pas « disponible » (admin) : on garde sa couleur d'état, sélection = contour bleu, texte foncé lisible */
+  .cal-cell.selected:is(.complet, .termine, .ferme, .passe) { box-shadow: 0 0 0 3px var(--accent), 0 6px 14px rgba(52,84,209,.25); border-color: #fff; opacity: 1; }
+  .cal-cell.selected.complet { background: var(--danger-soft); color: var(--ink); }
+  .cal-cell.selected.termine { background: var(--warning-soft); color: var(--ink); }
+  .cal-cell.selected:is(.ferme, .passe) { background: var(--closed-soft); color: var(--ink); }
+  .cal-cell.selected.complet .badge { color: var(--danger); }
+  .cal-cell.selected.termine .badge { color: var(--warning); }
+  .cal-cell.selected:is(.ferme, .passe) .badge { color: var(--ink-soft); }
   .badge { font-size: 0.62rem; font-weight: 700; }
   .badge.ok { color: var(--accent); }
   .badge.full { color: var(--danger); }
@@ -487,6 +495,21 @@
   /* Responsables */
   .resp-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius-sm); }
   .resp-row.off { opacity: .6; }
+  /* Choix Monsieur / Madame (formule de politesse des emails) */
+  .civ-tag { color: var(--ink-soft); font-weight: 600; }
+  .civ-missing { color: var(--warning); font-style: normal; font-weight: 600; }
+  .civ-pick { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+  .civ-pick button { border: 1.5px solid var(--line); background: #fff; color: var(--ink-soft); border-radius: 999px; padding: 7px 14px; font: inherit; font-size: .84rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: border-color .15s, background .15s, color .15s; }
+  .civ-pick button::before { content: ''; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid currentColor; box-sizing: border-box; }
+  .civ-pick button:hover { border-color: var(--accent-light); color: var(--ink); }
+  .civ-pick button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .civ-pick button.on::before { background: var(--accent); box-shadow: inset 0 0 0 2px #fff; }
+  .civ-pick.need button { border-color: #F1C6C1; }
+  .resp-row.editing .civ-pick { flex: 1 1 100%; }
+  .icon-btn:disabled { opacity: .35; cursor: not-allowed; background: transparent !important; color: var(--ink-soft) !important; }
+  /* Aujourd'hui, plus aucun horaire possible : ni « complet » ni « fermé », simplement terminé */
+  .cal-cell.termine { background: var(--warning-soft); border-color: #F3DDB0; color: #9A6A12; }
+  .badge.done { color: var(--warning); }
   .resp-row.editing input { flex: 1 1 160px; min-width: 0; padding: 9px 11px; border: 1.5px solid var(--line); border-radius: var(--radius-sm); font: inherit; }
   .resp-main { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; }
   .resp-main span { color: var(--ink-soft); font-size: .8rem; overflow-wrap: anywhere; }
@@ -617,7 +640,8 @@ const state = {
   selectedDate: null,
   showBookingModal: false,
   confirmed: null,
-  form: { nom: '', prenom: '', tel: '', telCc: 'BJ', email: '' },
+  form: { civilite: '', nom: '', prenom: '', tel: '', telCc: 'BJ', email: '' },
+  newRespCiv: '', editRespCiv: '',
   formError: '',
   submitting: false,
   adminToken: null, // true quand la session admin (cookie HttpOnly) est valide — aucun jeton côté JS
@@ -741,6 +765,24 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && state.view === 'admin' && state.adminToken && Date.now() - lastUserAction > IDLE_MS) api('/admin/session').catch(() => {});
 });
 
+// Choix Monsieur / Madame. scope : 'form' (réservation), 'new' (nouveau responsable), 'edit' (modification)
+const CIV_TXT = { M: 'Monsieur', Mme: 'Madame' };
+const civShort = c => (c === 'M' ? 'M.' : c === 'Mme' ? 'Mme' : '');
+const withCiv = (c, nom) => [civShort(c), nom].filter(Boolean).join(' ');
+function civPicker(scope, value, label) {
+  return `<div class="civ-pick" role="radiogroup" aria-label="${label || 'Civilité'}" data-civ="${scope}">${['M', 'Mme'].map(v =>
+    `<button type="button" role="radio" aria-checked="${value === v}" class="${value === v ? 'on' : ''}" onclick="pickCiv('${scope}','${v}',this)">${CIV_TXT[v]}</button>`).join('')}</div>`;
+}
+function pickCiv(scope, v, el) {
+  if (scope === 'form') { state.form.civilite = v; if (/Monsieur ou Madame/.test(state.formError || '')) { state.formError = ''; const m = document.querySelector('.modal-body .msg.error'); if (m) m.remove(); } }
+  else if (scope === 'new') state.newRespCiv = v;
+  else state.editRespCiv = v;
+  // Mise à jour sur place (pas de redessin = pas de clignotement)
+  const g = el.parentElement; g.classList.remove('need');
+  g.querySelectorAll('button').forEach(b => { const on = b === el; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
+  updateFormButtons();
+}
+
 function readCookie(name) {
   const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
   return m ? decodeURIComponent(m[1]) : '';
@@ -819,8 +861,8 @@ function selectDay(iso) {
   state.showBookingModal = true;
   state.confirmed = null;
   state.formError = '';
-  state.form = { nom: '', prenom: '', tel: '', telCc: 'BJ', email: '', heure: '', respId: '' };
-  state.daySlots = state.monthData && state.monthData.choixHeure ? null : { mode: { heure: false }, slots: [] };
+  state.form = { civilite: '', nom: '', prenom: '', tel: '', telCc: 'BJ', email: '', heure: '', respId: '' };
+  state.daySlots = state.monthData && (state.monthData.choixHeure || state.monthData.choixResp) ? null : { mode: { heure: false }, slots: [] };
   render();
   if (!state.daySlots) loadDaySlots();
 }
@@ -831,11 +873,12 @@ function closeBookingModal() {
 async function submitBooking() {
   const { nom, prenom, email } = state.form;
   if (state.daySlots && state.daySlots.mode && state.daySlots.mode.heure && !state.form.heure) { state.formError = 'Choisissez d’abord une heure de rendez-vous.'; renderKeepingEdits(); return; }
+  if (!state.form.civilite) { state.formError = 'Merci de choisir Monsieur ou Madame.'; renderKeepingEdits(); document.querySelector('[data-civ="form"]')?.classList.add('need'); return; }
   if (!nom || !prenom || !state.form.tel || !email) { state.formError = 'Merci de remplir tous les champs.'; renderKeepingEdits(); return; }
   const tel = fullPhone(state.form.telCc || 'BJ', state.form.tel);
   state.submitting = true; render();
   try {
-    const booking = await api('/bookings', { method: 'POST', body: JSON.stringify({ date: state.selectedDate, nom, prenom, tel, email, heure: state.form.heure || undefined, responsable_id: state.form.respId || undefined, site_web: document.getElementById('f-site')?.value || '' }) });
+    const booking = await api('/bookings', { method: 'POST', body: JSON.stringify({ date: state.selectedDate, civilite: state.form.civilite, nom, prenom, tel, email, heure: state.form.heure || undefined, responsable_id: state.form.respId || undefined, site_web: document.getElementById('f-site')?.value || '' }) });
     state.confirmed = booking;
     state.formError = '';
     loadMonth();
@@ -1163,7 +1206,7 @@ function renderSlotForm() {
     const g = state.adminSettings || {};
     container.innerHTML = `
       <div class="panel slot-panel">
-        <h3>${ic('clock',18)} Accepter la demande${bk ? ` de ${esc(bk.prenom)} ${esc(bk.nom)}` : ''}</h3>
+        <h3>${ic('clock',18)} Accepter la demande${bk ? ` de ${esc(withCiv(bk.civilite, `${bk.prenom} ${bk.nom}`))}` : ''}</h3>
         <div class="sub">${bk ? `<b>${(d => d.charAt(0).toUpperCase() + d.slice(1))(fmtDateLong(bk.date))}</b> — ` : ''}choisissez l'heure, la durée et le responsable. Le visiteur recevra ces informations par email.</div>
  ${freeHtml}
         <div class="row2">
@@ -1186,7 +1229,7 @@ function renderSlotForm() {
         <div class="field"><label>Responsable ${f.autoDetected ? '(fixé par la règle spéciale de ce jour)' : ''}</label>
           <select id="slot-responsable" ${f.autoDetected ? 'disabled' : ''} onchange="state.slotForm.responsable_id = this.value">
             ${f.autoDetected ? '' : `<option value="">Responsable général${g.responsable_nom ? ' (' + esc(g.responsable_nom) + ')' : ''}</option>`}
-            ${state.responsables.filter(r => (r.actif || String(r.id) === String(f.responsable_id)) && (f.autoDetected || !isGeneralResponsable(r))).map(r => `<option value="${r.id}" ${f.responsable_id == r.id ? 'selected' : ''}>${esc(r.nom)}${r.email ? ' (' + esc(r.email) + ')' : ''}</option>`).join('')}
+            ${state.responsables.filter(r => (r.actif || String(r.id) === String(f.responsable_id)) && (f.autoDetected || !isGeneralResponsable(r))).map(r => `<option value="${r.id}" ${f.responsable_id == r.id ? 'selected' : ''}>${esc(withCiv(r.civilite, r.nom))}${r.email ? ' (' + esc(r.email) + ')' : ''}</option>`).join('')}
           </select>
           <p class="hint" style="margin-top:6px">${ic('info',14)}<span>Deux rendez-vous qui se chevauchent pour le même responsable sont refusés automatiquement.</span></p>
         </div>
@@ -1499,7 +1542,9 @@ function renderCalendar(data, mode) {
           if (c.status === 'complet') badge = `<span class="badge full"><span class="b-long">Complet</span><span class="b-short"></span></span>`;
           if (c.status === 'ferme') badge = `<span class="badge off"><span class="b-long">Fermé</span><span class="b-short"></span></span>`;
           if (c.status === 'passe') badge = `<span class="badge off">—</span>`;
+          if (c.status === 'termine') badge = `<span class="badge done"><span class="b-long">Terminé</span><span class="b-short"></span></span>`;
           const title = c.status === 'complet' ? `title="Complet : les ${c.max} rendez-vous du jour sont déjà pris"`
+            : c.status === 'termine' ? `title="Journée terminée : l'heure du dernier rendez-vous est passée. Choisissez un autre jour."`
             : c.status === 'ferme' ? `title="Fermé : pas de réservation ce jour-là"`
             : (c.surcharge ? `title="Règle spéciale sur cette date (max et/ou responsable différents)"` : '');
           return `<div class="cal-cell ${c.status} ${clickClass} ${sel} ${isToday ? 'today' : ''}" ${onclickAttr} ${title}>
@@ -1511,6 +1556,7 @@ function renderCalendar(data, mode) {
       <div class="legend">
         <span><span class="dot" style="background:var(--accent)"></span>Disponible</span>
         <span><span class="dot" style="background:var(--danger)"></span>Complet</span>
+        <span><span class="dot" style="background:var(--warning)"></span>Journée terminée</span>
         <span><span class="dot" style="background:var(--closed)"></span>Fermé / bloqué</span>
         <span><span class="dot" style="background:var(--accent-light)"></span>Règle spéciale ce jour-là</span>
         ${mode === 'admin' ? `<span style="margin-left:auto;color:var(--ink-faint)">${ic('info',14)} Cliquez sur n'importe quel jour pour filtrer les rendez-vous</span>` : ''}
@@ -1519,6 +1565,7 @@ function renderCalendar(data, mode) {
       <div class="status-explain">
         <div class="se-row"><span class="se-dot" style="background:var(--accent)"></span><span><b>Disponible</b> — il reste de la place : le nombre affiché (ex. « 2 places ») est le nombre de demandes encore possibles ce jour-là. Il diminue à chaque demande envoyée. Cliquez sur le jour pour réserver.</span></div>
         <div class="se-row"><span class="se-dot" style="background:var(--danger)"></span><span><b>Complet</b> — le nombre maximum de rendez-vous accepté pour cette journée a déjà été atteint. Vous ne pouvez plus réserver ce jour, choisissez une autre date.</span></div>
+        <div class="se-row"><span class="se-dot" style="background:var(--warning)"></span><span><b>Terminé</b> — la journée d'aujourd'hui touche à sa fin : l'heure du dernier rendez-vous possible est passée. Ce n'est pas complet, réservez simplement un autre jour.</span></div>
         <div class="se-row"><span class="se-dot" style="background:var(--closed)"></span><span><b>Fermé</b> — ce jour n'est pas ouvert à la réservation (jour de fermeture habituel ou période bloquée par le responsable).</span></div>
       </div>` : ''}
     </div>`;
@@ -1600,7 +1647,7 @@ function renderBookingModal() {
             <div class="sub" style="color:var(--ink-soft);font-size:0.86rem">Votre créneau est réservé, en attente de validation</div>
             <div class="confirm-date">${ic('calendar',14)} ${fmtDateLong(c.date)}${c.heure ? ' à ' + esc(c.heure) : ''}${c.responsable ? ' · ' + esc(c.responsable) : ''}</div>
             <div class="confirm-detail">
-              <div class="drow"><span class="dic">${ic('user',15)}</span><span class="dtxt"><span class="dlabel">Nom complet</span><span class="dval">${esc(c.prenom)} ${esc(c.nom)}</span></span></div>
+              <div class="drow"><span class="dic">${ic('user',15)}</span><span class="dtxt"><span class="dlabel">Nom complet</span><span class="dval">${esc(withCiv(c.civilite, `${c.prenom} ${c.nom}`))}</span></span></div>
               <div class="drow"><span class="dic">${ic('phone',15)}</span><span class="dtxt"><span class="dlabel">Téléphone</span><span class="dval">${esc(c.tel)}</span></span></div>
               <div class="drow"><span class="dic">${ic('mail',15)}</span><span class="dtxt"><span class="dlabel">Email</span><span class="dval">${esc(c.email)}</span></span></div>
             </div>
@@ -1626,6 +1673,7 @@ function renderBookingModal() {
         </div>
         <div class="modal-body">
           ${renderSlotPicker()}
+          <div class="field"><label>Civilité</label>${civPicker('form', state.form.civilite, 'Civilité')}</div>
           <div class="row2">
             <div class="field"><label>Nom</label><input id="f-nom" value="${esc(state.form.nom)}" placeholder="Diallo" /></div>
             <div class="field"><label>Prénom</label><input id="f-prenom" value="${esc(state.form.prenom)}" placeholder="Aminata" /></div>
@@ -1717,7 +1765,7 @@ function renderAdmin() {
                 <tr id="bk-${b.id}" class="${state.highlightBookingId === b.id ? 'row-focus' : ''}">
                   <td>${fmtDateShort(b.date)}</td>
                   <td>${slotLabel(b)}</td>
-                  <td>${esc(b.prenom)} ${esc(b.nom)}</td>
+                  <td>${b.civilite ? `<span class="civ-tag">${civShort(b.civilite)}</span> ` : ""}${esc(b.prenom)} ${esc(b.nom)}</td>
                   <td>${esc(b.tel)}</td>
                   <td>${esc(b.email)}</td>
                   <td><span class="status-pill ${b.status}">${STATUS_LABEL[b.status]}</span></td>
@@ -1997,6 +2045,7 @@ function renderDayDetails(iso) {
   else if (closed) { status = 'Fermé (chaque ' + JOURS_LONG[weekdayOf(iso)].toLowerCase() + ')'; cls = 'closed'; }
   else if (blocks.length) { status = 'Bloqué'; cls = 'closed'; }
   else if (cell && cell.status === 'complet') { status = 'Complet'; cls = 'full'; }
+  else if (cell && cell.status === 'termine') { status = 'Journée terminée (heure du dernier créneau passée)'; cls = 'closed'; }
   else { status = 'Ouvert à la réservation'; cls = 'open'; }
 
   const exc = blocks.map(b => ({ kind: 'block', item: b })).concat(overrides.map(x => ({ kind: 'override', item: x })))
@@ -2328,8 +2377,6 @@ function slotDirty() {
 function updateSlotUi() {
   const f = readSlotForm(); if (!f) return;
   const g = id => document.getElementById(id);
-  g('sl-heure').disabled = !f.sep_active; if (!f.sep_active) g('sl-heure').checked = false;
-  g('sl-resp').disabled = !g('sl-heure').checked; if (!g('sl-heure').checked) g('sl-resp').checked = false;
   const f2 = readSlotForm(), pb = slotFormProblem(f2), grid = slotGridPreview(f2);
   const nbResp = (state.responsables || []).filter(r => r.actif).length || 1;
   const prev = g('slot-preview');
@@ -2358,9 +2405,10 @@ function renderSlotSettingsPanel() {
       <div class="panel" id="slots-panel">
         <h3>${ic('clock', 18)} Paramètres des créneaux</h3>
         <div class="sub">Comment les rendez-vous sont séparés dans la journée. Les jours ouverts restent gérés par « Jours fermés ».</div>
-        ${sw('sl-active', s.sep_active, 'Séparation automatique', 'Durée, écart et horaires sont imposés à chaque rendez-vous.', false)}
-        ${sw('sl-heure', s.client_choisit_heure, 'Le client choisit son heure', 'Il voit les créneaux libres et en réserve un. Sinon il choisit seulement le jour.', !s.sep_active)}
-        ${sw('sl-resp', s.client_choisit_responsable, 'Le client choisit son responsable', 'Sinon le système attribue le responsable libre le moins chargé.', !s.client_choisit_heure)}
+        ${sw('sl-active', s.sep_active, 'Séparation automatique', 'Quand vous acceptez un rendez-vous, la durée, l’écart et les horaires ci-dessous sont imposés.', false)}
+        ${sw('sl-heure', s.client_choisit_heure, 'Le client choisit son heure', 'Il voit les créneaux libres (selon la durée et les horaires ci-dessous) et en réserve un. Sinon il choisit seulement le jour.', false)}
+        ${sw('sl-resp', s.client_choisit_responsable, 'Le client choisit son responsable', 'Il choisit parmi les responsables du jour (et libres à l’heure choisie). Sinon le système attribue le moins chargé.', false)}
+        <p class="hint" style="margin:2px 0 0">${ic('info', 14)}<span>Ces trois réglages sont indépendants : activez seulement ceux dont vous avez besoin.</span></p>
         <div class="row2" style="margin-top:12px">
           <div class="field"><label for="sl-duree">Durée d'un rendez-vous</label><select id="sl-duree" onchange="updateSlotUi()">${opt(SLOT_DUREES.includes(Number(s.duree_rdv)) ? SLOT_DUREES : [...SLOT_DUREES, Number(s.duree_rdv)].sort((a, b) => a - b), s.duree_rdv, v => v < 60 ? v + ' min' : (v / 60) + ' h')}</select></div>
           <div class="field"><label for="sl-ecart">Écart entre deux rendez-vous</label><select id="sl-ecart" onchange="updateSlotUi()">${opt(SLOT_ECARTS.includes(Number(s.ecart_min)) ? SLOT_ECARTS : [...SLOT_ECARTS, Number(s.ecart_min)].sort((a, b) => a - b), s.ecart_min, v => v ? v + ' min' : 'Aucun')}</select></div>
@@ -2384,6 +2432,7 @@ function renderResponsablesPanel() {
   const list = state.responsables || [];
   const row = r => state.editResp === r.id ? `
         <div class="resp-row editing">
+          ${civPicker('edit', state.editRespCiv, 'Civilité du responsable')}
           <input id="re-nom" value="${esc(r.nom)}" aria-label="Nom" placeholder="Nom">
           <input id="re-email" type="email" value="${esc(r.email || '')}" aria-label="Email" placeholder="email@exemple.com">
           <div class="block-actions">
@@ -2392,13 +2441,15 @@ function renderResponsablesPanel() {
           </div>
         </div>` : `
         <div class="resp-row ${r.actif ? '' : 'off'}">
-          <div class="resp-main"><b>${esc(r.nom)}</b><span>${esc(r.email || 'sans email')}</span></div>
+          <div class="resp-main"><b>${esc(withCiv(r.civilite, r.nom))}</b><span>${esc(r.email || 'sans email')}${r.general ? ' · responsable général' : ''}${r.civilite ? '' : ' · <em class="civ-missing">civilité à choisir (✎)</em>'}</span></div>
           <span class="exc-status ${r.actif ? 'encours' : 'passee'}">${r.actif ? 'Actif' : 'Inactif'}</span>
           <span class="resp-count" title="Rendez-vous à venir">${r.a_venir} à venir</span>
           <div class="block-actions">
-            <button class="icon-btn edit" title="Modifier" onclick="state.editResp=${r.id};render()">${ic('edit', 16)}</button>
+            <button class="icon-btn edit" title="Modifier" onclick="state.editResp=${r.id};state.editRespCiv=${JSON.stringify(r.civilite || '').replace(/"/g, "'")};render()">${ic('edit', 16)}</button>
             <button class="btn btn-secondary btn-sm" onclick="toggleResp(${r.id})">${r.actif ? 'Désactiver' : 'Activer'}</button>
-            <button class="icon-btn del" title="Supprimer ce responsable" aria-label="Supprimer ${esc(r.nom)}" onclick="deleteResp(${r.id})">${ic('trash', 16)}</button>
+            ${r.general
+              ? `<button class="icon-btn del" disabled title="Responsable général : changez-le d’abord dans Réglages pour pouvoir le supprimer" aria-label="Suppression impossible : responsable général">${ic('trash', 16)}</button>`
+              : `<button class="icon-btn del" title="Supprimer ce responsable" aria-label="Supprimer ${esc(r.nom)}" onclick="deleteResp(${r.id})">${ic('trash', 16)}</button>`}
           </div>
         </div>`;
   return `
@@ -2408,8 +2459,9 @@ function renderResponsablesPanel() {
         <div class="exc-list">${list.length ? list.map(row).join('') : `<div class="empty-state" style="padding:14px">${ic('users', 22)}<span>Aucun responsable.</span></div>`}</div>
         <div class="recap">
           <div class="recap-title">Ajouter un responsable</div>
+          <div class="field" style="margin-bottom:8px"><label>Civilité</label>${civPicker('new', state.newRespCiv, 'Civilité du nouveau responsable')}</div>
           <div class="row2">
-            <div class="field" style="margin-bottom:8px"><label for="rn-nom">Nom</label><input id="rn-nom" placeholder="Ex : Mme Koné"></div>
+            <div class="field" style="margin-bottom:8px"><label for="rn-nom">Nom</label><input id="rn-nom" placeholder="Ex : Koné Aminata"></div>
             <div class="field" style="margin-bottom:8px"><label for="rn-email">Email (reçoit ses rendez-vous)</label><input id="rn-email" type="email" placeholder="email@exemple.com"></div>
           </div>
           <button id="btn-resp-add" class="btn btn-secondary btn-sm" onclick="addResp()" disabled>${ic('plus', 14)} Ajouter</button>
@@ -2418,16 +2470,17 @@ function renderResponsablesPanel() {
 }
 async function reloadResponsables() { state.responsables = await api('/admin/responsables'); }
 async function addResp() {
-  const nom = valOf('rn-nom').trim(), email = valOf('rn-email').trim();
-  if (!nom || (email && !EMAIL_OK(email))) return;
+  const nom = valOf('rn-nom').trim(), email = valOf('rn-email').trim(), civilite = state.newRespCiv;
+  if (!civilite || !nom || (email && !EMAIL_OK(email))) return;
   const b = document.getElementById('btn-resp-add'); setBtn(b, false);
-  try { await api('/admin/responsables', { method: 'POST', body: JSON.stringify({ nom, email }) }); await reloadResponsables(); showToast('success', 'Responsable ajouté.'); render(); }
+  try { await api('/admin/responsables', { method: 'POST', body: JSON.stringify({ civilite, nom, email }) }); state.newRespCiv = ''; await reloadResponsables(); showToast('success', 'Responsable ajouté.'); render(); }
   catch (e) { showToast('error', e.message); setBtn(b, true); }
 }
 async function saveResp(id) {
   const r = state.responsables.find(x => x.id === id); if (!r) return;
+  if (!state.editRespCiv) { document.querySelector('[data-civ="edit"]')?.classList.add('need'); showToast('error', 'Choisissez Monsieur ou Madame.'); return; }
   try {
-    await api(`/admin/responsables/${id}`, { method: 'PUT', body: JSON.stringify({ nom: valOf('re-nom').trim(), email: valOf('re-email').trim(), actif: r.actif, version: r.version }) });
+    await api(`/admin/responsables/${id}`, { method: 'PUT', body: JSON.stringify({ civilite: state.editRespCiv, nom: valOf('re-nom').trim(), email: valOf('re-email').trim(), actif: r.actif, version: r.version }) });
     state.editResp = null; await reloadResponsables(); showToast('success', 'Responsable modifié.'); render();
   } catch (e) { showToast('error', e.message); if (e.code === 'VERSION') { state.editResp = null; await reloadResponsables(); render(); } }
 }
@@ -2475,8 +2528,17 @@ async function loadDaySlots() {
 function pickSlot(h) { state.form.heure = h; state.form.respId = ''; state.formError = ''; renderKeepingEdits(); }
 function renderSlotPicker() {
   const d = state.daySlots;
+  if (!d && !(state.monthData && state.monthData.choixHeure)) return '';
   if (!d) return `<div class="field"><label>Heure du rendez-vous</label><p class="hint">${ic('clock', 14)}<span>Chargement des horaires…</span></p></div>`;
-  if (!d.mode || !d.mode.heure) return '';
+  if (d.mode && !d.mode.heure) {
+    // Le client choisit seulement le jour… et éventuellement son responsable
+    if (!d.mode.responsable || !(d.responsables || []).length) return '';
+    return `<div class="field"><label for="f-resp">Responsable</label><select id="f-resp" onchange="state.form.respId=this.value">
+              <option value="">Peu importe</option>
+              ${d.responsables.map(r => `<option value="${r.id}" ${String(state.form.respId) === String(r.id) ? 'selected' : ''}>${esc(r.nom)}</option>`).join('')}
+            </select></div>`;
+  }
+  if (!d.mode) return '';
   if (!d.slots.length) return `<div class="msg error">${ic('ban', 15)} Plus aucun horaire libre ce jour-là : choisissez un autre jour.</div>`;
   const cur = d.slots.find(x => x.heure === state.form.heure);
   return `
@@ -2573,7 +2635,7 @@ function updateFormButtons() {
   setBtn(document.querySelector('.btn-save-settings[data-part="jours"]'), !state.settingsSaving && joursDirty() && formOk);
   setBtn(document.getElementById('btn-block'), !state.blockSaving && blockProblem() === '');
   setBtn(document.getElementById('btn-override'), !state.overrideSaving && overrideProblem() === '');
-  setBtn(document.getElementById('btn-resp-add'), !!valOf('rn-nom').trim() && (!valOf('rn-email').trim() || EMAIL_OK(valOf('rn-email').trim())));
+  setBtn(document.getElementById('btn-resp-add'), !!state.newRespCiv && !!valOf('rn-nom').trim() && (!valOf('rn-email').trim() || EMAIL_OK(valOf('rn-email').trim())));
   if (document.getElementById('sl-active')) updateSlotUi();
   const pb = codeFormProblem(), btn = document.getElementById('btn-code'), hint = document.getElementById('code-hint');
   setBtn(btn, !state.codeChanging && pb === '');
