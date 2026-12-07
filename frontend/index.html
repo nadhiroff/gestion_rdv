@@ -504,6 +504,8 @@
   .resp-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius-sm); }
   .resp-row.off { opacity: .6; }
   /* Choix Monsieur / Madame (formule de politesse des emails) */
+  input.locked { background: var(--surface-tint); color: var(--ink-soft); cursor: not-allowed; border-style: dashed; }
+  input.locked:focus { outline: none; box-shadow: none; }
   .civ-tag { color: var(--ink-soft); font-weight: 600; }
   .icon-btn.star { color: #D99A00; }
   .icon-btn.star svg { stroke-width: 2; }
@@ -736,16 +738,16 @@ function showConfirmDialog({ title, message, confirmLabel, cancelLabel, danger, 
     danger: !!danger,
     onConfirm,
   };
-  render();
+  renderKeepingEdits(); // garde les saisies en cours (ex. « Rester sur la page »)
 }
 function closeConfirmDialog() {
   state.confirmDialog = null;
-  render();
+  renderKeepingEdits();
 }
 function runConfirmDialog() {
   const cb = state.confirmDialog && state.confirmDialog.onConfirm;
   state.confirmDialog = null;
-  render();
+  renderKeepingEdits();
   if (cb) cb();
 }
 function renderConfirmDialogModal() {
@@ -1925,13 +1927,14 @@ function renderAdmin() {
             const cur = (state.responsables || []).find(r => (o.responsable_email && (r.email || '').toLowerCase() === String(o.responsable_email).toLowerCase()) || (!o.responsable_email && o.responsable_nom && full(r) === o.responsable_nom));
             return `<div class="field"><label for="o-pick">Choisir parmi vos responsables</label>
             <select id="o-pick" onchange="pickOverrideResp(this.value)">
-              <option value="">— Aucun (le responsable habituel) / saisie libre —</option>
+              <option value="">— Aucun : le responsable habituel —</option>
+              ${!cur && (o.responsable_nom || o.responsable_email) ? `<option value="legacy" selected>${esc(o.responsable_nom || o.responsable_email)}${o.responsable_email && o.responsable_nom ? ' — ' + esc(o.responsable_email) : ''} (enregistré avant)</option>` : ''}
               ${(state.responsables || []).filter(r => r.actif || (cur && r.id === cur.id)).map(r => `<option value="${r.id}" ${cur && cur.id === r.id ? 'selected' : ''}>${esc(r.label || full(r))}${r.email ? ' — ' + esc(r.email) : ''}</option>`).join('')}
             </select></div>`;
           })()}
         <div class="row2">
-          <div class="field"><label>Responsable dédié (optionnel)</label><input id="o-nom" value="${esc(state.newOverride.responsable_nom)}" placeholder="Ex : Aminata Koné" /></div>
-          <div class="field"><label>Son email (optionnel)</label><input id="o-email" type="email" value="${esc(state.newOverride.responsable_email)}" placeholder="autre@entreprise.fr" /></div>
+          <div class="field"><label>Responsable dédié</label><input id="o-nom" value="${esc(state.newOverride.responsable_nom)}" placeholder="Choisissez dans la liste ci-dessus" readonly tabindex="-1" class="locked" /></div>
+          <div class="field"><label>Son email</label><input id="o-email" type="email" value="${esc(state.newOverride.responsable_email)}" placeholder="Rempli automatiquement" readonly tabindex="-1" class="locked" /></div>
         </div>
         <div class="field"><label>Motif (optionnel)</label><input id="o-motif" value="${esc(state.newOverride.motif)}" placeholder="Ex: forte affluence, remplaçant..." /></div>
         <div class="panel-foot">
@@ -2197,7 +2200,19 @@ function toggleAdminMenu() {
   render();
 }
 function setAdminSection(s) {
-  if (s !== state.adminSection && hasUnsavedChanges() && !confirm('Vous avez des modifications non enregistrées. Les abandonner ?')) return;
+  // Modifications non enregistrées : fenêtre du site (et non l'alerte du navigateur)
+  if (s !== state.adminSection && hasUnsavedChanges()) {
+    showConfirmDialog({
+      title: 'Modifications non enregistrées',
+      message: 'Vous avez modifié des champs sans les enregistrer. Si vous changez de rubrique maintenant, ces modifications seront perdues.',
+      confirmLabel: 'Quitter sans enregistrer', cancelLabel: 'Rester sur la page', icon: 'info',
+      onConfirm: () => goAdminSection(s),
+    });
+    return;
+  }
+  goAdminSection(s);
+}
+function goAdminSection(s) {
   state.adminSection = s;
   state.adminMenuOpen = false; // referme le menu ☰ sur téléphone après le choix
   try { localStorage.setItem('rdv_admin_section', s); } catch (e) {}
@@ -2710,6 +2725,7 @@ function saveAnnulRules() {
 function annulRules() { return (typeof state !== 'undefined' && state.monthData && state.monthData.annul) || { delai: 24, max: 2, jours: 30 }; }
 // Règle spéciale : choisir un responsable existant remplit son nom et son email
 function pickOverrideResp(val) {
+  if (val === 'legacy') return; // ancienne saisie libre : on la garde telle quelle
   const r = (state.responsables || []).find(x => String(x.id) === String(val));
   const set = (id, v) => { const el = document.getElementById(id); if (el) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } };
   set('o-nom', r ? [r.prenom, r.nom].filter(Boolean).join(' ') : '');
@@ -3088,7 +3104,7 @@ function renderKeepingEdits() {
   const edits = {};
   document.querySelectorAll('#app input[id], #app select[id], #app textarea[id]').forEach(el => {
     if (el.type === 'checkbox' || el.type === 'radio') { if (el.checked !== el.defaultChecked) edits[el.id] = { checked: el.checked }; }
-    else if (el.tagName === 'SELECT') { const d = [...el.options].find(o => o.defaultSelected); if (d && el.value !== d.value) edits[el.id] = { value: el.value }; }
+    else if (el.tagName === 'SELECT') { const d = [...el.options].find(o => o.defaultSelected) || el.options[0]; if (d && el.value !== d.value) edits[el.id] = { value: el.value }; }
     else if (el.value !== el.defaultValue) edits[el.id] = { value: el.value };
   });
   render();
@@ -3097,6 +3113,7 @@ function renderKeepingEdits() {
     if (!el) continue;
     if ('checked' in v) el.checked = v.checked; else el.value = v.value;
   }
+  if (Object.keys(edits).length && state.view === 'admin') updateFormButtons();
 }
 function safeRender() {
   if (isTyping()) { renderPending = true; return; } // on attend la fin de la saisie
