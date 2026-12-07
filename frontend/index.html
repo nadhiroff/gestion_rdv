@@ -2367,6 +2367,7 @@ function renderResponsablesPanel() {
           <div class="block-actions">
             <button class="icon-btn edit" title="Modifier" onclick="state.editResp=${r.id};render()">${ic('edit', 16)}</button>
             <button class="btn btn-secondary btn-sm" onclick="toggleResp(${r.id})">${r.actif ? 'Désactiver' : 'Activer'}</button>
+            <button class="icon-btn del" title="Supprimer ce responsable" aria-label="Supprimer ${esc(r.nom)}" onclick="deleteResp(${r.id})">${ic('trash', 16)}</button>
           </div>
         </div>`;
   return `
@@ -2405,6 +2406,26 @@ async function toggleResp(id) {
     const res = await api(`/admin/responsables/${id}`, { method: 'PUT', body: JSON.stringify({ nom: r.nom, email: r.email || '', actif: !r.actif, version: r.version }) });
     await reloadResponsables(); showToast('success', res.warning || (r.actif ? 'Responsable désactivé.' : 'Responsable activé.')); render(); loadMonth();
   } catch (e) { showToast('error', e.message); await reloadResponsables(); render(); }
+}
+
+function deleteResp(id) {
+  const r = (state.responsables || []).find(x => x.id === id); if (!r) return;
+  showConfirmDialog({
+    title: 'Supprimer ce responsable ?',
+    message: `Voulez-vous vraiment supprimer <b>${esc(r.nom)}</b>${r.email ? ` (${esc(r.email)})` : ''} ? Cette action est définitive.` +
+      (r.a_venir ? `<br><br>Il a encore <b>${r.a_venir} rendez-vous à venir</b> : la suppression sera refusée. Désactivez-le plutôt.` : ''),
+    confirmLabel: 'Oui, supprimer',
+    cancelLabel: 'Non',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await api(`/admin/responsables/${id}`, { method: 'DELETE' });
+        if (state.editResp === id) state.editResp = null;
+        showToast('success', 'Responsable supprimé.');
+      } catch (e) { showToast('error', e.message); }
+      await reloadResponsables(); render(); loadMonth();
+    },
+  });
 }
 
 /* ===================== Phase 2 : le visiteur choisit son heure ===================== */

@@ -7,6 +7,7 @@ Les données de test portent des noms reconnaissables (`TESTREG`, `__VAL__`…) 
 |---|---|---|
 | `regression.test.js` | Réservation, une demande par personne, maximum sous concurrence, refus / même jour / rétablir, acceptation et conflit, annulation, API publiques | `ADMIN_CODE_TEST=xxxx node tests/regression.test.js` |
 | `validation.test.js` | Validation serveur des routes admin (réglages, périodes, règles spéciales, accès sans connexion) | `ADMIN_CODE_TEST=xxxx node tests/validation.test.js` |
+| `responsables-delete.test.js` | Suppression d’un responsable : refus si rendez-vous à venir, responsable général ou règle spéciale ; historique conservé | `ADMIN_CODE_TEST=xxxx node tests/responsables-delete.test.js` |
 | `admin-ui.inject.js` | Interface admin : boutons désactivés, œil des codes, anti double clic, avertissement de sortie | script injecté dans la page admin connectée (Chromium headless) |
 
 - `ADMIN_CODE_TEST` : **obligatoire**, code admin de la base locale. Ne jamais l'écrire dans un fichier du dépôt.

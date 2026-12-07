@@ -1266,6 +1266,45 @@ app.put('/api/admin/responsables/:id', asyncHandler(async (req, res) => {
   publish('admin', 'responsables'); publish('public', 'planning');
   res.json({ ok: true, warning: !actif && c.n ? `Ce responsable a encore ${c.n} rendez-vous à venir : ils sont conservés, pensez à les réattribuer si besoin.` : null });
 }));
+// Suppression définitive d'un responsable.
+// Refusée s'il a encore des rendez-vous à venir, s'il est le responsable général des Réglages
+// ou celui d'une règle spéciale encore en cours (il serait aussitôt recréé).
+// Son historique (rendez-vous passés, refusés, annulés) est conservé, sans responsable attribué.
+app.delete('/api/admin/responsables/:id', asyncHandler(async (req, res) => {
+  const id = V.validId(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Introuvable' });
+  const [[r]] = await pool.query('SELECT id, nom, email FROM responsables WHERE id = ?', [id]);
+  if (!r) return res.status(404).json({ error: 'Ce responsable a déjà été supprimé.' });
+  const email = (r.email || '').toLowerCase();
+  const matches = (nom, mail) => (email && (mail || '').toLowerCase() === email) || (!mail && nom && nom === r.nom);
+  const s = await getSettings();
+  if (matches(s.responsable_nom, s.responsable_email)) {
+    return res.status(409).json({ error: 'C’est le responsable général défini dans Réglages : changez-le d’abord là-bas, puis supprimez-le.' });
+  }
+  const [ovs] = await pool.query('SELECT responsable_nom, responsable_email FROM date_overrides WHERE date_fin >= ?', [todayIso()]);
+  if (ovs.some((o) => matches(o.responsable_nom, o.responsable_email))) {
+    return res.status(409).json({ error: 'Ce responsable est utilisé par une règle spéciale en cours ou à venir : modifiez ou supprimez d’abord cette règle.' });
+  }
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[c]] = await conn.query("SELECT COUNT(*) n FROM bookings WHERE responsable_id = ? AND date >= ? AND status IN ('pending','accepted') FOR UPDATE", [id, todayIso()]);
+    if (c.n) {
+      await conn.rollback();
+      return res.status(409).json({ error: `Impossible : ce responsable a encore ${c.n} rendez-vous à venir. Réattribuez-les ou désactivez-le plutôt.` });
+    }
+    await conn.query('UPDATE bookings SET responsable_id = NULL WHERE responsable_id = ?', [id]);
+    await conn.query('DELETE FROM responsables WHERE id = ?', [id]);
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    // Un rendez-vous vient de lui être attribué en même temps (clé étrangère RESTRICT)
+    if (e && e.code === 'ER_ROW_IS_REFERENCED_2') return res.status(409).json({ error: 'Un rendez-vous vient de lui être attribué : réessayez après vérification.' });
+    throw e;
+  } finally { conn.release(); }
+  publish('admin', 'responsables'); publish('admin', 'bookings'); publish('public', 'planning');
+  res.json({ ok: true });
+}));
 // Verrouillage optimiste : la ligne existe mais sa version a changé => un autre admin l'a modifiée
 async function conflictOr404(res, table, id) {
   const [[row]] = await pool.query(`SELECT id FROM ${table} WHERE id = ?`, [id]);
