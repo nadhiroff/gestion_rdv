@@ -93,6 +93,13 @@ async function migrate(conn) {
       done.push('bookings.slot_key (unicité responsable/date/heure)');
     }
   }
+  // 6 bis. Recherche rapide d'une même personne : 8 derniers chiffres du téléphone (colonne calculée indexée)
+  //        + emails en minuscules (comparaison exacte et indexée)
+  if (!(await columnExists(conn, 'bookings', 'tel8'))) {
+    await conn.query("UPDATE bookings SET email = LOWER(email) WHERE email <> LOWER(email)");
+    await conn.query("ALTER TABLE bookings ADD COLUMN tel8 VARCHAR(8) GENERATED ALWAYS AS (RIGHT(REGEXP_REPLACE(tel, '[^0-9]', ''), 8)) STORED, ADD INDEX idx_tel8 (tel8)");
+    done.push('bookings.tel8 (recherche indexée par téléphone)');
+  }
   // 7. Index utiles aux requêtes fréquentes
   const [idx] = await conn.query("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bookings'");
   const names = new Set(idx.map((i) => i.INDEX_NAME));

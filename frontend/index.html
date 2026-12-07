@@ -157,6 +157,18 @@
   }
   .field input:focus, .field select:focus { outline: none; border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3px var(--accent-soft); }
   .row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; min-width: 0; }
+  .row2 > * { min-width: 0; }
+  /* iPhone / Safari : les champs date et heure ont une largeur native qui ignore la grille -> débordement.
+     On retire le style natif et on les force à 100 % de leur colonne. */
+  .field input, .field select { box-sizing: border-box; }
+  .field input[type="date"], .field input[type="time"] {
+    -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 0; max-width: 100%;
+    min-height: 44px; text-align: left; line-height: 1.2;
+  }
+  .field input[type="date"]::-webkit-date-and-time-value, .field input[type="time"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+  .field input[type="date"]::-webkit-calendar-picker-indicator, .field input[type="time"]::-webkit-calendar-picker-indicator { margin-left: auto; }
+  /* Petit écran : les paires de champs passent l'une sous l'autre */
+  @media (max-width: 480px) { .row2 { grid-template-columns: 1fr; gap: 0; } }
 
   /* ---------- Buttons ---------- */
   .btn { display: inline-flex; align-items: center; gap: 7px; padding: 10px 17px; border-radius: var(--radius-sm); border: none; font-weight: 700; font-size: 0.86rem; cursor: pointer; font-family: 'Inter', sans-serif; transition: transform .12s, box-shadow .12s, background .15s, opacity .15s; }
@@ -481,6 +493,7 @@
   .slot-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
   .slot-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .slot-chip:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 1px; }
+  .hp-field { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; } /* piège à robots */
   .legal-box { max-width: 680px; }
   .legal-body { max-height: min(70vh, 640px); overflow-y: auto; font-size: 0.88rem; line-height: 1.6; color: var(--ink); }
   .legal-body h4 { font-family: 'Space Grotesk', sans-serif; font-size: 0.95rem; margin: 18px 0 6px; color: var(--accent-dark); }
@@ -789,7 +802,7 @@ async function submitBooking() {
   const tel = fullPhone(state.form.telCc || 'BJ', state.form.tel);
   state.submitting = true; render();
   try {
-    const booking = await api('/bookings', { method: 'POST', body: JSON.stringify({ date: state.selectedDate, nom, prenom, tel, email, heure: state.form.heure || undefined, responsable_id: state.form.respId || undefined }) });
+    const booking = await api('/bookings', { method: 'POST', body: JSON.stringify({ date: state.selectedDate, nom, prenom, tel, email, heure: state.form.heure || undefined, responsable_id: state.form.respId || undefined, site_web: document.getElementById('f-site')?.value || '' }) });
     state.confirmed = booking;
     state.formError = '';
     loadMonth();
@@ -1076,10 +1089,6 @@ async function submitSlotForm() {
       body: JSON.stringify({ status: 'accepted', heure_debut, duree: parseInt(duree), responsable_id: finalResponsableId || null })
     });
     
-    // Enregistrer le dernier créneau accepté pour la suggestion automatique
-    const booking = state.bookings.find(b => b.id === bookingId);
-    if (booking) {
-    }
     
     state.slotForm = { bookingId: null, heure_debut: '', duree: '', responsable_id: '', autoDetected: false };
     showToast('success', 'Rendez-vous accepté, client notifié par email.');
@@ -1439,9 +1448,6 @@ function renderCalendar(data, mode) {
           if (!c) return '<div class="cal-cell empty"></div>';
           const isToday = c.date === today;
           const sel = (mode === 'admin' ? state.filters.date === c.date : state.selectedDate === c.date && state.showBookingModal) ? 'selected' : '';
-          let clickable = '';
-          if (mode === 'client' && c.status === 'disponible') clickable = `onclick="selectDay('${c.date}')" class2="disponible"`;
-          if (mode === 'admin') clickable = `onclick="selectAdminDate('${c.date}')"`;
           const clickClass = mode === 'client' ? (c.status === 'disponible' ? 'disponible' : '') : 'admin-clickable';
           const onclickAttr = mode === 'client'
             ? (c.status === 'disponible' ? `onclick="selectDay('${c.date}')"` : '')
@@ -1566,7 +1572,7 @@ function renderBookingModal() {
             </div>
             ${c.emailClientEnvoye !== undefined ? `
             <div class="email-status-row">
-              <span class="email-status-chip ${c.emailClientEnvoye ? 'ok' : 'warn'}">${ic(c.emailClientEnvoye ? 'checkCircle' : 'ban', 13)} ${c.emailClientEnvoye ? 'Email de confirmation envoyé' : 'Email non envoyé (problème serveur)'}</span>
+              <span class="email-status-chip ${c.emailClientEnvoye ? 'ok' : 'warn'}">${ic(c.emailClientEnvoye ? 'checkCircle' : 'ban', 13)} ${c.emailClientEnvoye ? 'Un email de confirmation vous est envoyé' : 'Email non envoyé (adresse manquante)'}</span>
             </div>` : ''}
             <div class="confirm-note">${ic('info',16)}<span>Le responsable va <strong>accepter</strong> ou <strong>refuser</strong> votre demande — vous recevrez un email dans les deux cas, à l'adresse indiquée ci-dessus. Un empêchement ? L'email contient un lien pour <strong>annuler en ligne</strong> (jusqu'à 24 h avant).</span></div>
             <button class="btn btn-primary btn-block" onclick="closeBookingModal()">${ic('check',16)} Fermer</button>
@@ -1597,6 +1603,7 @@ function renderBookingModal() {
                 <input id="f-tel" type="tel" inputmode="tel" autocomplete="tel-national" value="${esc(state.form.tel)}" placeholder="${(state.form.telCc || 'BJ') === 'BJ' ? '01 62 00 00 62' : 'Numéro'}" />
               </div>
             </div>
+            <div class="hp-field" aria-hidden="true"><label>Ne pas remplir<input id="f-site" tabindex="-1" autocomplete="off" /></label></div>
             <div class="field"><label>Email</label><input id="f-email" type="email" autocomplete="email" value="${esc(state.form.email)}" placeholder="vous@email.com" /></div>
           </div>
           ${state.formError ? `<div class="msg error">${ic('ban',15)}${state.formError}</div>` : ''}
@@ -2433,7 +2440,15 @@ function startRealtime() {
     socket = window.io(base || undefined, { path: '/socket.io', withCredentials: true, transports: ['websocket', 'polling'] });
     socket.on('connect', () => { socketOk = true; pollAdmin(); pollClient(); if (state.showBookingModal) loadDaySlots(); }); // resynchronisation après coupure
     socket.on('disconnect', () => { socketOk = false; });
-    socket.on('changed', () => { pollAdmin(); pollClient(); if (state.showBookingModal && !state.confirmed) loadDaySlots(); });
+    // Regroupe les signaux rapprochés et étale les rechargements (0,1 à 0,9 s) : pas de « ruée » de milliers de visiteurs
+    let refreshTimer = null;
+    socket.on('changed', () => {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        pollAdmin(); pollClient(); if (state.showBookingModal && !state.confirmed) loadDaySlots();
+      }, state.adminToken ? 100 : 100 + Math.random() * 800);
+    });
     socket.on('session:revoked', () => {
       if (!state.adminToken) return;
       state.adminToken = null; state.adminSettings = null; render();

@@ -131,6 +131,26 @@ async function sendMail(to, subject, html, text) {
   }
 }
 
+// File d'envoi des emails : les routes répondent tout de suite, les emails partent en arrière-plan
+// (4 envois en parallèle au maximum pour ne pas saturer le serveur SMTP, une nouvelle tentative après 30 s).
+const MAIL_PARALLEL = 4;
+const mailQueue = []; let mailActive = 0;
+function queueMail(to, subject, html, text, attempt = 1) {
+  if (!to) return false;
+  mailQueue.push({ to, subject, html, text, attempt });
+  pumpMail();
+  return true;
+}
+function pumpMail() {
+  while (mailActive < MAIL_PARALLEL && mailQueue.length) {
+    const m = mailQueue.shift(); mailActive++;
+    sendMail(m.to, m.subject, m.html, m.text)
+      .then((r) => { if (!r.ok && m.attempt < 2) setTimeout(() => queueMail(m.to, m.subject, m.html, m.text, m.attempt + 1), 30000).unref(); })
+      .catch(() => {})
+      .finally(() => { mailActive--; pumpMail(); });
+  }
+}
+
 function formatDate(dateStr) {
   return new Date(dateStr + 'T00:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
@@ -273,8 +293,14 @@ function weekdayIndex(dateStr) {
 // Date du jour à l'heure du Bénin (UTC+1), pas en UTC : sinon, entre minuit et 1h,
 // le serveur considère encore qu'on est la veille.
 const APP_TZ = process.env.APP_TZ || 'Africa/Porto-Novo';
+// Formateurs créés une seule fois (en créer un à chaque appel coûtait ~8 % du processeur sous charge)
+const FMT_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: APP_TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+const FMT_HM = new Intl.DateTimeFormat('fr-FR', { timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hour12: false });
+let todayCache = { t: 0, v: '' };
 function todayIso() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: APP_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const now = Date.now();
+  if (now - todayCache.t > 1000) todayCache = { t: now, v: FMT_DAY.format(new Date(now)) };
+  return todayCache.v;
 }
 
 // Échappe le texte saisi par les visiteurs avant de l'insérer dans un email HTML
@@ -287,30 +313,59 @@ function addMinutes(hhmm, minutes) {
   const t = h * 60 + m + Number(minutes);
   return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}:00`;
 }
-// Verrou MySQL unique pour TOUTES les écritures qui touchent aux places et aux horaires
-// (réservation, acceptation, rétablissement) : elles passent l'une après l'autre.
-const BOOKING_LOCK = 'rdv_booking';
-// File d'attente en mémoire DEVANT le verrou MySQL : les requêtes attendent leur tour sans occuper
-// de connexion MySQL (sinon 50 requêtes en attente bloquent tout le pool et le détenteur du verrou).
-let localQueue = Promise.resolve();
-function acquireLocal() {
-  let release;
-  const ticket = new Promise((r) => { release = r; });
-  const prev = localQueue;
-  localQueue = localQueue.then(() => ticket);
-  return prev.then(() => release);
+// Verrous par JOUR et par PERSONNE (email, téléphone) : deux réservations sur des jours différents, par des
+// personnes différentes, passent en parallèle ; sur un même jour ou pour une même personne, l'une après l'autre.
+//  - verrou local en mémoire (par clé) : on attend son tour sans occuper de connexion MySQL ;
+//  - verrou MySQL GET_LOCK (par clé) : reste valable si l'application tourne un jour sur plusieurs serveurs ;
+//  - clés toujours prises dans le même ordre (triées) : aucun blocage mutuel possible ;
+//  - nombre de détenteurs simultanés plafonné sous la taille du pool : le pool ne peut jamais être épuisé.
+const POOL_SIZE = Number(process.env.DB_POOL || 15);
+const MAX_HOLDERS = Math.max(2, POOL_SIZE - 5);
+const keyChains = new Map();
+let holders = 0; const holderWaiters = [];
+function lockKey(k) {
+  let release; const ticket = new Promise((r) => { release = r; });
+  const prev = keyChains.get(k) || Promise.resolve();
+  const chain = prev.then(() => ticket);
+  keyChains.set(k, chain);
+  return prev.then(() => () => { release(); if (keyChains.get(k) === chain) keyChains.delete(k); });
 }
-async function withBookingLock(fn) {
-  const releaseLocal = await acquireLocal();
-  try { return await withMysqlLock(fn); } finally { releaseLocal(); }
+async function holderSlot() {
+  if (holders < MAX_HOLDERS) { holders++; return; }
+  await new Promise((r) => holderWaiters.push(r));
+  holders++;
 }
-async function withMysqlLock(fn) {
-  const conn = await pool.getConnection();
+function holderDone() { holders--; const n = holderWaiters.shift(); if (n) n(); }
+function personKeys(email, tel) {
+  const t8 = telKey(tel);
+  return ['email:' + String(email || '').toLowerCase(), ...(t8.length === 8 ? ['tel:' + t8] : [])];
+}
+async function withLocks(keys, fn) {
+  const sorted = [...new Set(keys)].sort();
+  const releases = [];
   try {
-    const [[{ ok }]] = await conn.query('SELECT GET_LOCK(?, 10) AS ok', [BOOKING_LOCK]);
-    if (ok !== 1) { const e = new Error('Serveur occupé, réessayez dans un instant.'); e.status = 503; throw e; }
-    try { return await fn(conn); } finally { await conn.query('SELECT RELEASE_LOCK(?)', [BOOKING_LOCK]); }
-  } finally { conn.release(); }
+    for (const k of sorted) releases.push(await lockKey(k)); // ordre constant => pas d'interblocage
+    await holderSlot();
+    try {
+      const conn = await pool.getConnection();
+      try {
+        for (const k of sorted) {
+          const name = 'rdv:' + crypto.createHash('sha1').update(k).digest('hex').slice(0, 40);
+          const [[{ ok }]] = await conn.query('SELECT GET_LOCK(?, 10) AS ok', [name]);
+          if (ok !== 1) { const e = new Error('Serveur occupé, réessayez dans un instant.'); e.status = 503; throw e; }
+        }
+        return await fn(conn);
+      } finally {
+        await conn.query('SELECT RELEASE_ALL_LOCKS()').catch(() => {});
+        conn.release();
+      }
+    } finally { holderDone(); }
+  } finally { releases.reverse().forEach((r) => r()); }
+}
+// Recherches indexées « même personne » (email OU 8 derniers chiffres du téléphone)
+function personWhere(email, tel) {
+  const t8 = telKey(tel);
+  return t8.length === 8 ? { sql: '(email = ? OR tel8 = ?)', args: [String(email).toLowerCase(), t8] } : { sql: 'email = ?', args: [String(email).toLowerCase()] };
 }
 // Nombre de demandes qui occupent une place ce jour-là (en attente + acceptées).
 // Une demande refusée ou annulée par le client libère sa place.
@@ -319,6 +374,21 @@ async function countTaken(conn, date) {
   return Number(n);
 }
 
+// Cache des réponses publiques (calendrier du mois, créneaux d'un jour) : vidé à CHAQUE changement
+// (réservation, annulation, réglage…) via publish('public', …). Les réservations ne l'utilisent jamais :
+// elles recalculent tout sous verrou, la justesse ne dépend donc pas du cache.
+const PUBLIC_CACHE_MS = 5000;
+const publicCache = new Map();
+// Le cache garde la réponse déjà convertie en JSON (texte) : pas de reconversion à chaque visiteur
+async function cachedPublic(key, compute) {
+  const hit = publicCache.get(key);
+  if (hit && Date.now() - hit.t < PUBLIC_CACHE_MS) return hit.v;
+  const v = Promise.resolve().then(compute).then((x) => JSON.stringify(x));
+  publicCache.set(key, { t: Date.now(), v });
+  if (publicCache.size > 2000) publicCache.delete(publicCache.keys().next().value);
+  try { return await v; } catch (e) { publicCache.delete(key); throw e; }
+}
+const sendJsonText = (res, txt) => res.type('application/json').send(txt);
 // Notification temps réel (branchée sur Socket.IO plus bas) : « quelque chose a changé, rechargez »
 let publish = () => {};
 let onAdminCodeChanged = () => {};
@@ -340,7 +410,7 @@ async function ensureResponsable(conn, nom, email) {
 // Responsables qui reçoivent ce jour-là : celui de la règle spéciale s'il y en a un, sinon tous les actifs
 // (à défaut : le responsable général des Réglages)
 async function responsablesForDate(conn, date, settings) {
-  const o = await getOverrideForDate(date);
+  const o = await getOverrideForDate(date, conn);
   if (o && (o.responsable_nom || o.responsable_email)) {
     const r = await ensureResponsable(conn, o.responsable_nom, o.responsable_email);
     return r ? [r] : [];
@@ -353,20 +423,20 @@ async function responsablesForDate(conn, date, settings) {
 // Minutes à partir desquelles un créneau est encore réservable (aujourd'hui : maintenant, heure du Bénin)
 function minStartFor(date) {
   if (date !== todayIso()) return 0;
-  const [h, m] = new Intl.DateTimeFormat('fr-FR', { timeZone: APP_TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()).split(':').map(Number);
+  const [h, m] = FMT_HM.format(new Date()).split(':').map(Number);
   return h * 60 + m + 1;
 }
-async function isDayOpen(date, settings) {
+async function isDayOpen(date, settings, c = pool) {
   if (date < todayIso()) return false;
   const fermes = (settings.jours_fermes || '').split(',').filter(Boolean).map(Number);
   if (fermes.includes(weekdayIndex(date))) return false;
-  return !(await isDateBlocked(date));
+  return !(await isDateBlocked(date, c));
 }
 // Créneaux libres d'un jour (respecte jours fermés, périodes bloquées, maximum du jour, responsables)
 async function computeFreeSlots(conn, date, settings, { excludeId = 0, ignoreMax = false } = {}) {
   const p = SL.slotParams(settings);
-  if (!p.active || !(await isDayOpen(date, settings))) return { p, slots: [], responsables: [] };
-  const eff = effectiveForDate(settings, await getOverrideForDate(date));
+  if (!p.active || !(await isDayOpen(date, settings, conn))) return { p, slots: [], responsables: [] };
+  const eff = effectiveForDate(settings, await getOverrideForDate(date, conn));
   const restant = ignoreMax ? Infinity : eff.max - (await countTaken(conn, date));
   const responsables = await responsablesForDate(conn, date, settings);
   const [bks] = await conn.query(
@@ -428,8 +498,8 @@ function fmtDateTimeBenin(d) {
   return d.toLocaleString('fr-FR', { timeZone: APP_TZ, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 }
 
-async function isDateBlocked(dateStr) {
-  const [rows] = await pool.query(
+async function isDateBlocked(dateStr, c = pool) {
+  const [rows] = await c.query(
     'SELECT id FROM blocked_dates WHERE ? BETWEEN date_debut AND date_fin LIMIT 1',
     [dateStr]
   );
@@ -439,8 +509,8 @@ async function isDateBlocked(dateStr) {
 // Renvoie la surcharge (max_par_jour / responsable) applicable à une date donnée,
 // si plusieurs périodes se chevauchent, on prend la plus "précise" (la plus courte),
 // et à égalité la plus récemment créée.
-async function getOverrideForDate(dateStr) {
-  const [rows] = await pool.query(
+async function getOverrideForDate(dateStr, c = pool) {
+  const [rows] = await c.query(
     `SELECT * FROM date_overrides
      WHERE ? BETWEEN date_debut AND date_fin
      ORDER BY DATEDIFF(date_fin, date_debut) ASC, id DESC
@@ -480,6 +550,16 @@ app.get('/api/public/month', async (req, res) => {
     const { year, month } = req.query; // month: 0-11
     if (year === undefined || month === undefined) return res.status(400).json({ error: 'year et month requis' });
     const y = Number(year), m = Number(month);
+    if (!Number.isInteger(y) || y < 2000 || y > 2100 || !Number.isInteger(m) || m < 0 || m > 11) return res.status(400).json({ error: 'Mois invalide' });
+    return sendJsonText(res, await cachedPublic(`month:${y}-${m}`, () => computeMonth(y, m)));
+  } catch (err) {
+    if (err.status === 503) return res.status(503).json({ error: err.message });
+    console.error(err);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+async function computeMonth(y, m) {
+  {
     const daysInMonth = new Date(y, m + 1, 0).getDate();
     const settings = await getSettings();
     const joursFermes = (settings.jours_fermes || '').split(',').filter(Boolean).map(Number);
@@ -552,25 +632,24 @@ app.get('/api/public/month', async (req, res) => {
         surcharge: !!override,
       });
     }
-    res.json({ days, maxParJour: settings.max_par_jour, choixHeure: p.clientHeure });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Erreur serveur' });
+    return { days, maxParJour: settings.max_par_jour, choixHeure: p.clientHeure };
   }
-});
+}
 
 // Créneaux libres d'un jour (visiteurs) : uniquement des heures et, si autorisé, le prénom des responsables
 app.get('/api/public/slots', asyncHandler(async (req, res) => {
   const date = String(req.query.date || '');
   if (!V.isIsoDate(date)) return res.status(400).json({ error: 'Date invalide' });
-  const settings = await getSettings();
-  const p = SL.slotParams(settings);
-  if (!p.clientHeure) return res.json({ mode: { heure: false }, slots: [] });
-  const { slots } = await computeFreeSlots(pool, date, settings);
-  res.json({
-    mode: { heure: true, responsable: p.clientResp, duree: p.duree },
-    slots: slots.map((x) => ({ heure: x.heure, libres: x.libres, ...(p.clientResp ? { responsables: x.responsables } : {}) })),
-  });
+  sendJsonText(res, await cachedPublic('slots:' + date, async () => {
+    const settings = await getSettings();
+    const p = SL.slotParams(settings);
+    if (!p.clientHeure) return { mode: { heure: false }, slots: [] };
+    const { slots } = await computeFreeSlots(pool, date, settings);
+    return {
+      mode: { heure: true, responsable: p.clientResp, duree: p.duree },
+      slots: slots.map((x) => ({ heure: x.heure, libres: x.libres, ...(p.clientResp ? { responsables: x.responsables } : {}) })),
+    };
+  }));
 }));
 
 // Créer une demande de rendez-vous
@@ -578,8 +657,10 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
   try {
     const clean = (v) => String(v ?? '').trim();
     const date = clean(req.body.date), nom = clean(req.body.nom), prenom = clean(req.body.prenom), tel = clean(req.body.tel), email = clean(req.body.email).toLowerCase();
+    // Anti-robot : champ invisible « site_web » que seuls les robots remplissent
+    if (clean(req.body.site_web)) { console.warn(`[sécurité] demande de robot ignorée depuis ${req.ip}`); return res.status(400).json({ error: 'Demande refusée.' }); }
     if (!date || !nom || !prenom || !tel || !email) return res.status(400).json({ error: 'Merci de remplir tous les champs.' });
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: 'Date invalide' });
+    if (!V.isIsoDate(date)) return res.status(400).json({ error: 'Date invalide' }); // refuse aussi 2028-13-45 ou 2027-02-30
     if (nom.length > 80 || prenom.length > 80) return res.status(400).json({ error: 'Nom ou prénom trop long (80 caractères max).' });
     if (!/^[+0-9 ().-]{6,25}$/.test(tel)) return res.status(400).json({ error: 'Numéro de téléphone invalide.' });
     if (email.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Adresse email invalide.' });
@@ -593,25 +674,16 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
     const override = await getOverrideForDate(date);
     const eff = effectiveForDate(settings, override);
 
-    // Verrou unique pour toutes les réservations : les demandes passent l'une après l'autre.
-    // Sinon deux demandes simultanées pourraient lire « il reste 1 place » (et dépasser le maximum),
-    // ou une même personne pourrait réserver deux jours différents au même instant.
-    const LOCK = 'rdv_booking';
-    const releaseLocal = await acquireLocal(); // attend son tour sans occuper de connexion MySQL
-    let conn;
-    try { conn = await pool.getConnection(); } catch (e) { releaseLocal(); throw e; }
+    // Verrous : ce jour-là + cette personne (voir withLocks). Tout ce qui suit passe par « conn ».
     let result, assigned = null, heureChoisie = null;
-    const cancelToken = require('crypto').randomBytes(32).toString('hex');
-    try {
-      const [[{ ok }]] = await conn.query('SELECT GET_LOCK(?, 10) AS ok', [LOCK]);
-      if (ok !== 1) return res.status(503).json({ error: 'Serveur occupé, réessayez dans un instant.' });
-      try {
+    const cancelToken = crypto.randomBytes(32).toString('hex');
+    const pw = personWhere(email, tel);
+    const done = await withLocks(['date:' + date, ...personKeys(email, tel)], async (conn) => {
         // Règle 1 : une seule demande active (en attente ou acceptée, à venir) par personne (email OU téléphone)
-        const [actives] = await conn.query(
-          "SELECT date, email, tel FROM bookings WHERE status IN ('pending','accepted') AND date >= ?",
-          [todayIso()]
+        const [[active]] = await conn.query(
+          `SELECT date FROM bookings WHERE ${pw.sql} AND status IN ('pending','accepted') AND date >= ? LIMIT 1`,
+          [...pw.args, todayIso()]
         );
-        const active = actives.find((r) => samePerson(r, email, tel));
         if (active) {
           return res.status(409).json({
             code: 'DEJA_UNE_DEMANDE',
@@ -620,11 +692,10 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
         }
         // Règle 1 bis : déjà refusé (ou déjà accepté) pour CE jour -> pas de nouvelle demande ce jour-là
         // (évite de harceler en redemandant, même sous un autre nom, le jour où l'on a été refusé)
-        const [memeJour] = await conn.query(
-          "SELECT status, email, tel FROM bookings WHERE date = ? AND status IN ('rejected','accepted')",
-          [date]
+        const [[dejaCeJour]] = await conn.query(
+          `SELECT status FROM bookings WHERE date = ? AND ${pw.sql} AND status IN ('rejected','accepted') LIMIT 1`,
+          [date, ...pw.args]
         );
-        const dejaCeJour = memeJour.find((r) => samePerson(r, email, tel));
         if (dejaCeJour) {
           return res.status(409).json({
             code: 'DEJA_TRAITE_CE_JOUR',
@@ -634,11 +705,11 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
           });
         }
         // Règle 2 : trop d'annulations récentes -> plus de réservation en ligne
-        const [annuls] = await conn.query(
-          "SELECT email, tel FROM bookings WHERE status = 'cancelled' AND cancelled_at >= NOW() - INTERVAL ? DAY",
-          [CANCEL_WINDOW_DAYS]
+        const [[{ nAnnul }]] = await conn.query(
+          `SELECT COUNT(*) nAnnul FROM bookings WHERE ${pw.sql} AND status = 'cancelled' AND cancelled_at >= NOW() - INTERVAL ? DAY`,
+          [...pw.args, CANCEL_WINDOW_DAYS]
         );
-        if (annuls.filter((r) => samePerson(r, email, tel)).length >= MAX_CANCELS) {
+        if (Number(nAnnul) >= MAX_CANCELS) {
           return res.status(409).json({
             code: 'TROP_ANNULATIONS',
             error: `Vous avez annulé ${MAX_CANCELS} rendez-vous ces ${CANCEL_WINDOW_DAYS} derniers jours : la réservation en ligne est suspendue. Contactez-nous pour prendre un nouveau rendez-vous.`,
@@ -680,13 +751,9 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
         }
         if (respId) [[assigned]] = await conn.query('SELECT nom, email FROM responsables WHERE id = ?', [respId]);
         heureChoisie = heure;
-      } finally {
-        await conn.query('SELECT RELEASE_LOCK(?)', [LOCK]);
-      }
-    } finally {
-      conn.release();
-      releaseLocal();
-    }
+        return true;
+    });
+    if (done !== true) return; // une réponse d'erreur a déjà été envoyée dans le bloc verrouillé
     publish('public', 'planning'); publish('admin', 'bookings');
     const cancelUrl = `${publicBaseUrl(req)}/annuler/${cancelToken}`;
 
@@ -710,12 +777,12 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
         </div>
         ${adminButtonHtml(adminBookingUrl(req, result.insertId), '✅ Accepter ou refuser cette demande')}
       `);
-      responsableMail = await sendMail(
+      responsableMail = { ok: queueMail(
         notifEmail,
         `Nouvelle demande de rendez-vous - ${quand}`,
         htmlContent,
         `Une nouvelle demande a été enregistrée.\n\nDate : ${quand}${assigned ? `\nResponsable : ${assigned.nom}` : ''}\nNom : ${nom} ${prenom}\nTéléphone : ${tel}\nEmail : ${email}\n\nAccepter ou refuser cette demande : ${adminBookingUrl(req, result.insertId)}`
-      );
+      ) };
     } else {
       console.warn(`Aucun email responsable configuré pour le ${dateLabel} (ni surcharge ni réglage global) : notification non envoyée.`);
     }
@@ -730,12 +797,12 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
       ${cancelBlockHtml(cancelUrl)}
       <p>Merci de votre confiance.</p>
     `);
-    const clientMail = await sendMail(
+    const clientMail = { ok: queueMail(
       email,
       `Demande de rendez-vous reçue - ${quand}`,
       clientHtml,
       `Bonjour ${prenom},\n\nVotre demande de rendez-vous pour le ${quand} a bien été enregistrée et est en attente de confirmation.\nVous recevrez un email dès qu'elle sera acceptée ou refusée.\n\nUn empêchement ? Annulez en ligne (jusqu'à ${CANCEL_DEADLINE_HOURS} h avant) : ${cancelUrl}\n\nMerci.`
-    );
+    ) };
 
     res.status(201).json({
       id: result.insertId, date, nom, prenom, tel, email, status: 'pending',
@@ -744,6 +811,7 @@ app.post('/api/bookings', bookingLimiter, async (req, res) => {
       emailResponsableEnvoye: responsableMail.ok,
     });
   } catch (err) {
+    if (err.status === 503) return res.status(503).json({ error: err.message });
     console.error(err);
     res.status(500).json({ error: 'Erreur serveur' });
   }
@@ -767,6 +835,7 @@ app.post('/api/admin/login', loginLimiter, async (req, res) => {
     console.log(`[sécurité] connexion admin réussie depuis ${req.ip}`);
     res.json({ ok: true });
   } catch (err) {
+    if (err.status === 503) return res.status(503).json({ error: err.message });
     console.error(err);
     res.status(500).json({ error: 'Erreur serveur' });
   }
@@ -834,6 +903,8 @@ app.post('/api/admin/change-code', asyncHandler(async (req, res) => {
 // Liste des rendez-vous avec filtres (date précise, plage, statut)
 app.get('/api/admin/bookings', asyncHandler(async (req, res) => {
   const { date, from, to, status } = req.query;
+  for (const d of [date, from, to]) if (d && !V.isIsoDate(String(d))) return res.status(400).json({ error: 'Date de filtre invalide' });
+  if (status && !['pending', 'accepted', 'rejected', 'cancelled'].includes(String(status))) return res.status(400).json({ error: 'Statut de filtre invalide' });
   let sql = 'SELECT * FROM bookings WHERE 1=1';
   const params = [];
   if (date) { sql += ' AND date = ?'; params.push(date); }
@@ -972,9 +1043,9 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
     }
     
     // Zone critique sous verrou : deux acceptations simultanées ne peuvent plus créer de chevauchement
-    const conflit = await withBookingLock(async (conn) => {
+    const conflit = await withLocks(['date:' + booking.date], async (conn) => {
     if (booking.status === 'rejected') { // ré-acceptation : place encore libre ?
-      const effR = effectiveForDate(await getSettings(), await getOverrideForDate(booking.date));
+      const effR = effectiveForDate(await getSettings(), await getOverrideForDate(booking.date, conn));
       if ((await countTaken(conn, booking.date)) >= effR.max) return 'Journée complète : impossible de ré-accepter cette demande sans dépasser le maximum.';
     }
     // Vérification des conflits d'agenda pour le même responsable
@@ -1069,7 +1140,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
         ${adminButtonHtml(adminBookingUrl(req, booking.id), 'Voir ce rendez-vous dans l’espace admin')}
       `);
       const adminText = `Nouveau rendez-vous accepté :\nClient: ${booking.prenom} ${booking.nom}\nTel: ${booking.tel}\nEmail: ${booking.email}\nDate: ${dateLabel}${heureLabel ? `\nHeure: ${heureLabel}` : ''}${dureeLabel ? `\nDurée: ${dureeLabel}` : ''}${responsableNom ? `\nResponsable: ${responsableNom}` : ''}\n\nVoir dans l'espace admin : ${adminBookingUrl(req, booking.id)}`;
-      await sendMail(effJour.responsable_email, `Rendez-vous accepté - ${booking.prenom} ${booking.nom}`, adminHtml, adminText);
+      queueMail(effJour.responsable_email, `Rendez-vous accepté - ${booking.prenom} ${booking.nom}`, adminHtml, adminText);
     }
   } else {
     htmlContent = htmlTemplate('Rendez-vous refusé', `
@@ -1085,7 +1156,7 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
     textContent = `Bonjour ${booking.prenom},\n\nNous sommes désolés, votre demande de rendez-vous du ${dateLabel} n'a pas pu être acceptée. N'hésitez pas à choisir une autre date.`;
   }
   
-  await sendMail(booking.email, subject, htmlContent, textContent);
+  queueMail(booking.email, subject, htmlContent, textContent);
 
   res.json({ ok: true });
 }));
@@ -1094,39 +1165,22 @@ app.patch('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
 // Toutes les règles d'une nouvelle demande sont revérifiées (date, jour ouvert, place, une demande par personne).
 // Une annulation rétablie ne compte plus dans la limite des annulations du client (cancelled_at remis à NULL).
 app.post('/api/admin/bookings/:id/restore', asyncHandler(async (req, res) => {
-  const LOCK = 'rdv_booking'; // même verrou que les réservations : pas de course avec un visiteur
-  const releaseLocal = await acquireLocal();
-  const conn = await pool.getConnection().catch((e) => { releaseLocal(); throw e; });
-  try {
-    const [[{ ok }]] = await conn.query('SELECT GET_LOCK(?, 10) AS ok', [LOCK]);
-    if (ok !== 1) return res.status(503).json({ error: 'Serveur occupé, réessayez dans un instant.' });
-    try {
+  const [[b0]] = await pool.query('SELECT date, email, tel FROM bookings WHERE id = ?', [req.params.id]);
+  if (!b0) return res.status(404).json({ error: 'Introuvable' });
+  const out = await withLocks(['date:' + b0.date, ...personKeys(b0.email, b0.tel)], async (conn) => {
       const [[b]] = await conn.query('SELECT * FROM bookings WHERE id = ?', [req.params.id]);
-      if (!b) return res.status(404).json({ error: 'Introuvable' });
-      if (!['rejected', 'cancelled'].includes(b.status)) {
-        return res.status(400).json({ error: 'Seule une demande refusée ou annulée peut être rétablie.' });
-      }
-      if (b.date < todayIso()) return res.status(409).json({ error: 'Impossible de rétablir : la date du rendez-vous est passée.' });
-
+      if (!b) return [404, { error: 'Introuvable' }];
+      if (!['rejected', 'cancelled'].includes(b.status)) return [400, { error: 'Seule une demande refusée ou annulée peut être rétablie.' }];
+      if (b.date < todayIso()) return [409, { error: 'Impossible de rétablir : la date du rendez-vous est passée.' }];
       const settings = await getSettings();
       const fermes = (settings.jours_fermes || '').split(',').filter(Boolean).map(Number);
-      if (fermes.includes(weekdayIndex(b.date)) || (await isDateBlocked(b.date))) {
-        return res.status(409).json({ error: 'Impossible de rétablir : ce jour est maintenant fermé ou bloqué.' });
-      }
-      const eff = effectiveForDate(settings, await getOverrideForDate(b.date));
-      if ((await countTaken(conn, b.date)) >= eff.max) {
-        return res.status(409).json({ error: 'Impossible de rétablir : la journée est complète (la place a été reprise entre-temps).' });
-      }
-      const [actives] = await conn.query(
-        "SELECT date, email, tel FROM bookings WHERE status IN ('pending','accepted') AND date >= ? AND id <> ?",
-        [todayIso(), b.id]
-      );
-      const autre = actives.find((r) => samePerson(r, b.email, b.tel));
-      if (autre) {
-        return res.status(409).json({ error: `Impossible de rétablir : cette personne a déjà une autre demande en cours (${formatDate(autre.date)}).` });
-      }
-      // On garde heure / durée / responsable éventuels : ils seront proposés à la prochaine acceptation
-      // Son ancien créneau a été repris entre-temps (ou ne respecte plus les réglages) : on garde la demande, sans heure
+      if (fermes.includes(weekdayIndex(b.date)) || (await isDateBlocked(b.date, conn))) return [409, { error: 'Impossible de rétablir : ce jour est maintenant fermé ou bloqué.' }];
+      const eff = effectiveForDate(settings, await getOverrideForDate(b.date, conn));
+      if ((await countTaken(conn, b.date)) >= eff.max) return [409, { error: 'Impossible de rétablir : la journée est complète (la place a été reprise entre-temps).' }];
+      const pw = personWhere(b.email, b.tel);
+      const [[autre]] = await conn.query(`SELECT date FROM bookings WHERE ${pw.sql} AND status IN ('pending','accepted') AND date >= ? AND id <> ? LIMIT 1`, [...pw.args, todayIso(), b.id]);
+      if (autre) return [409, { error: `Impossible de rétablir : cette personne a déjà une autre demande en cours (${formatDate(autre.date)}).` }];
+      // Son ancien créneau a été repris entre-temps : on garde la demande, sans heure
       let note = null;
       if (b.heure_debut && b.responsable_id) {
         const sp = SL.slotParams(settings);
@@ -1141,15 +1195,10 @@ app.post('/api/admin/bookings/:id/restore', asyncHandler(async (req, res) => {
         }
       }
       await conn.query("UPDATE bookings SET status = 'pending', cancelled_at = NULL WHERE id = ?", [b.id]);
-      publish('public', 'planning'); publish('admin', 'bookings');
-      res.json({ ok: true, id: b.id, status: 'pending', note });
-    } finally {
-      await conn.query('SELECT RELEASE_LOCK(?)', [LOCK]);
-    }
-  } finally {
-    conn.release();
-    releaseLocal();
-  }
+      return [200, { ok: true, id: b.id, status: 'pending', note }];
+  });
+  if (out[0] === 200) { publish('public', 'planning'); publish('admin', 'bookings'); }
+  res.status(out[0]).json(out[1]);
 }));
 
 app.delete('/api/admin/bookings/:id', asyncHandler(async (req, res) => {
@@ -1434,7 +1483,7 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
   // Prévenir le responsable du jour : rien à faire de son côté, la place est déjà libérée
   const eff = effectiveForDate(await getSettings(), await getOverrideForDate(b.date));
   if (eff.responsable_email) {
-    await sendMail(
+    queueMail(
       eff.responsable_email,
       `Rendez-vous annulé par le client - ${dateLabel}`,
       htmlTemplate('Rendez-vous annulé', `
@@ -1451,7 +1500,7 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
     );
   }
   // Confirmation au client
-  await sendMail(
+  queueMail(
     b.email,
     `Rendez-vous annulé - ${dateLabel}`,
     htmlTemplate('Rendez-vous annulé', `
@@ -1514,6 +1563,7 @@ io.on('connection', (socket) => {
 const pendingPub = { public: new Set(), admin: new Set() };
 let pubTimer = null;
 publish = (room, what) => {
+  if (room === 'public') publicCache.clear(); // les visiteurs verront tout de suite la nouvelle situation
   pendingPub[room].add(what);
   if (pubTimer) return;
   pubTimer = setTimeout(() => {
@@ -1533,6 +1583,23 @@ onAdminCodeChanged = (keepJti) => {
 onAdminLogout = (jti) => {
   for (const sock of io.sockets.sockets.values()) if (sock.data.adminJti === jti) { sock.leave('admin'); sock.data.adminJti = null; }
 };
+
+// ---------- Arrêt propre (redéploiement Coolify = SIGTERM) ----------
+// On n'accepte plus de connexions, on termine les requêtes en cours et on laisse partir les emails en file
+// (10 s maximum), puis on ferme MySQL.
+let stopping = false;
+async function shutdown(sig) {
+  if (stopping) return; stopping = true;
+  console.log(`Arrêt demandé (${sig}) : fin des requêtes en cours et des emails en attente…`);
+  const t0 = Date.now();
+  io.close();
+  server.close();
+  while ((mailQueue.length || mailActive) && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 200));
+  await pool.end().catch(() => {});
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 // ---------- Démarrage ----------
 const PORT = process.env.PORT || 4000;

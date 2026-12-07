@@ -4,6 +4,9 @@ const net = require('net');
 const fs = require('fs');
 const [port, out] = [Number(process.argv[2]), process.argv[3]];
 fs.writeFileSync(out, '[]');
+// Emails gardés en mémoire et écrits au plus une fois par seconde (sinon le faux serveur ralentit sous charge)
+const all = []; let dirty = false;
+setInterval(() => { if (dirty) { fs.writeFileSync(out, JSON.stringify(all.slice(-2000))); dirty = false; } }, 1000).unref();
 net.createServer((sock) => {
   let data = '', inData = false, rcpt = [], buf = '';
   const send = (l) => sock.write(l + '\r\n');
@@ -17,9 +20,7 @@ net.createServer((sock) => {
       if (inData) {
         if (line === '.') {
           inData = false;
-          const all = JSON.parse(fs.readFileSync(out, 'utf8'));
-          all.push({ to: rcpt, raw: data });
-          fs.writeFileSync(out, JSON.stringify(all));
+          all.push({ to: rcpt, raw: data }); dirty = true;
           data = ''; rcpt = [];
           send('250 OK');
         } else data += (line.startsWith('..') ? line.slice(1) : line) + '\n';
