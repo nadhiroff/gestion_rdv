@@ -776,6 +776,7 @@ function civPicker(scope, value, label) {
 function pickCiv(scope, v, el) {
   if (scope === 'form') { state.form.civilite = v; if (/Monsieur ou Madame/.test(state.formError || '')) { state.formError = ''; const m = document.querySelector('.modal-body .msg.error'); if (m) m.remove(); } }
   else if (scope === 'new') state.newRespCiv = v;
+  else if (scope === 'gen') { if (state.adminSettings) state.adminSettings.responsable_civilite = v; }
   else state.editRespCiv = v;
   // Mise à jour sur place (pas de redessin = pas de clignotement)
   const g = el.parentElement; g.classList.remove('need');
@@ -1793,7 +1794,8 @@ function renderAdmin() {
       <div class="panel">
         <h3>${ic('user', 18)} Responsable &amp; capacité</h3>
         <div class="sub">Qui reçoit les notifications, et combien de rendez-vous par jour</div>
-        <div class="field"><label>Nom du responsable</label><input id="s-nom" value="${esc(s.responsable_nom)}" placeholder="Ex: M. Traoré" /></div>
+        <div class="field"><label>Civilité du responsable</label>${civPicker('gen', s.responsable_civilite || '', 'Civilité du responsable général')}</div>
+        <div class="field"><label>Nom du responsable</label><input id="s-nom" value="${esc(s.responsable_nom)}" placeholder="Ex : Traoré Moussa" /></div>
         <div class="field"><label>Email du responsable</label><input id="s-email" type="email" value="${esc(s.responsable_email)}" placeholder="responsable@entreprise.fr" /></div>
         <div class="field">
           <label>Rendez-vous max / jour (valeur par défaut)</label>
@@ -2229,7 +2231,7 @@ function renderCancel() {
     const recap = `
       <div class="cancel-recap">
         <div><span>Rendez-vous</span><b>${esc(quand)}</b></div>
-        <div><span>Au nom de</span><b>${esc(d.prenom)} ${esc(d.nom)}</b></div>
+        <div><span>Au nom de</span><b>${esc(withCiv(d.civilite, `${d.prenom} ${d.nom}`))}</b></div>
         <div><span>Statut</span><b><span class="status-pill ${d.status}">${STATUS_LABEL[d.status] === 'Annulé par le client' ? 'Annulé' : STATUS_LABEL[d.status]}</span></b></div>
       </div>`;
     if (c.done) body = `
@@ -2594,11 +2596,12 @@ function readSettingsForm() {
   const max = Number(maxS);
   if (email && !EMAIL_OK(email)) return null;
   if (!/^\d+$/.test(maxS) || max < 1 || max > 1000) return null;
-  return { responsable_nom: nom, responsable_email: email, max_par_jour: max };
+  return { responsable_nom: nom, responsable_email: email, max_par_jour: max, responsable_civilite: (state.adminSettings && state.adminSettings.responsable_civilite) || '' };
 }
 function respDirty() {
   const sv = savedSettings(); if (!sv || !document.getElementById('s-nom')) return false;
-  return valOf('s-nom').trim() !== (sv.responsable_nom || '') || valOf('s-email').trim().toLowerCase() !== (sv.responsable_email || '').toLowerCase() || valOf('s-max').trim() !== String(sv.max_par_jour);
+  return valOf('s-nom').trim() !== (sv.responsable_nom || '') || valOf('s-email').trim().toLowerCase() !== (sv.responsable_email || '').toLowerCase() || valOf('s-max').trim() !== String(sv.max_par_jour)
+    || ((state.adminSettings && state.adminSettings.responsable_civilite) || '') !== (sv.responsable_civilite || '');
 }
 function joursDirty() {
   const sv = savedSettings(); if (!sv || !state.adminSettings) return false;

@@ -909,10 +909,20 @@ app.post('/api/admin/logout', asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Fiche du responsable général (même règle de correspondance que la liste des responsables)
+async function generalResponsable(s) {
+  const e = (s.responsable_email || '').toLowerCase();
+  if (!e && !s.responsable_nom) return null;
+  const [[r]] = e
+    ? await pool.query('SELECT id, civilite FROM responsables WHERE LOWER(email) = ? ORDER BY id LIMIT 1', [e])
+    : await pool.query('SELECT id, civilite FROM responsables WHERE nom = ? ORDER BY id LIMIT 1', [s.responsable_nom]);
+  return r || null;
+}
 app.get('/api/admin/settings', asyncHandler(async (req, res) => {
   const s = await getSettings();
   delete s.admin_code_hash;
-  res.json(s);
+  const g = await generalResponsable(s);
+  res.json({ ...s, responsable_civilite: (g && g.civilite) || '' });
 }));
 
 app.put('/api/admin/settings', asyncHandler(async (req, res) => {
@@ -926,6 +936,12 @@ app.put('/api/admin/settings', asyncHandler(async (req, res) => {
     [responsable_nom, responsable_email, max_par_jour, jours_fermes, version]
   );
   if (!r.affectedRows) return res.status(409).json({ code: 'VERSION', error: 'Ces réglages viennent d’être modifiés par un autre administrateur. La page a été mise à jour : vérifiez puis recommencez.' });
+  // Civilité du responsable général : enregistrée sur sa fiche (la même que dans « Responsables »)
+  const civ = String(req.body.responsable_civilite ?? '').trim();
+  if (CIVS.includes(civ) && (responsable_nom || responsable_email)) {
+    const g = await ensureResponsable(pool, responsable_nom, responsable_email);
+    if (g && g.civilite !== civ) { await pool.query('UPDATE responsables SET civilite = ?, version = version + 1 WHERE id = ?', [civ, g.id]); publish('admin', 'responsables'); }
+  }
   publish('public', 'planning'); publish('admin', 'settings');
   res.json({ ok: true, ...v.value });
 }));
@@ -1545,7 +1561,7 @@ async function findByToken(token) {
 function publicBooking(b) {
   const chk = cancelCheck(b);
   return {
-    date: b.date, prenom: b.prenom, nom: b.nom, status: b.status,
+    date: b.date, civilite: b.civilite || null, prenom: b.prenom, nom: b.nom, status: b.status,
     heure: b.status === 'accepted' && b.heure_debut ? String(b.heure_debut).slice(0, 5) : null,
     peutAnnuler: chk.ok,
     raison: chk.ok ? null : CANCEL_MSG[chk.raison],

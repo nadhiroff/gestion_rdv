@@ -65,6 +65,17 @@ const mailsTo = async (email) => {
     const [[keep]] = await db.query('SELECT civilite FROM responsables WHERE id = ?', [rA]);
     ok(keep.civilite === 'Mme', 'la civilité existante est conservée');
 
+    console.log('Civilité du responsable général dans « Responsable & capacité »');
+    const st0 = (await A.call('GET', '/admin/settings')).j;
+    ok('responsable_civilite' in st0, `les réglages renvoient sa civilité (« ${st0.responsable_civilite} »)`);
+    const gen0 = gen[0];
+    const autre = st0.responsable_civilite === 'Mme' ? 'M' : 'Mme';
+    const put = await A.call('PUT', '/admin/settings', { ...st0, responsable_civilite: autre });
+    const [[gc]] = await db.query('SELECT civilite FROM responsables WHERE id = ?', [gen0.id]);
+    ok(put.s === 200 && gc.civilite === autre, `enregistrée sur la fiche du responsable général (${gc.civilite})`);
+    ok((await A.call('GET', '/admin/settings')).j.responsable_civilite === autre, 'relue dans les réglages');
+    await db.query('UPDATE responsables SET civilite = ? WHERE id = ?', [gen0.civilite || null, gen0.id]); // remise à l'état d'origine
+
     console.log('Réglages indépendants : le client choisit son heure SANS séparation automatique');
     await db.query('UPDATE responsables SET actif = 0 WHERE nom NOT LIKE "TESTCIV%"');
     const s1 = await setSlots({ sep_active: false, client_choisit_heure: true, client_choisit_responsable: false });
