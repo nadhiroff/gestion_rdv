@@ -354,6 +354,11 @@
   .pager .pg-info b { color: var(--ink); }
   .exc-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius-sm); }
   .recap .exc-row { margin-top: 8px; }
+  .ov-mini { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px dashed var(--line); }
+  .recap-title + .ov-mini { border-top: none; padding-top: 0; }
+  .ov-mini-main { flex: 1; min-width: 0; font-size: .84rem; }
+  .ov-mini-main > span:last-child { display: block; font-size: .78rem; color: var(--ink-soft); overflow-wrap: anywhere; margin-top: 2px; }
+  .ov-mini .exc-status { font-size: .66rem; vertical-align: middle; }
   .exc-row.past { opacity: .6; }
   .exc-main { flex: 1 1 180px; min-width: 0; }
   .exc-dates { font-weight: 700; font-size: 0.86rem; }
@@ -2017,10 +2022,11 @@ function renderAdmin() {
         </div>
         <div class="field"><label>Motif (optionnel)</label><input id="o-motif" value="${esc(state.newOverride.motif)}" placeholder="Ex: forte affluence, remplaçant..." /></div>
         <div class="recap" id="o-preview-box"><div class="recap-title">Aperçu de la règle</div><div id="o-preview">${overridePreview()}</div></div>
-        <div class="panel-foot">
+        <div class="panel-foot" style="margin-top:0">
           <button id="btn-override" class="btn btn-primary btn-sm" onclick="submitOverride()" disabled>${state.overrideSaving ? '<span class="spinner"></span> Envoi…' : state.newOverride.id ? ic('check',15) + ' Mettre à jour' : ic('plus',15) + ' Ajouter la règle'}</button>
           ${state.newOverride.id ? `<button class="btn btn-ghost btn-sm" onclick="cancelEditOverride()">Annuler</button>` : ''}
         </div>
+        ${renderOverrideContext()}
       </div>`;
 
   let body;
@@ -2129,12 +2135,44 @@ function exceptionRow(x, compact) {
       </div>
     </div>`;
 }
+/* Sous le formulaire « Règle spéciale » : règles déjà prévues + ce qui s'applique les autres jours */
+function renderOverrideContext() {
+  const s = state.adminSettings || {};
+  const prevues = allExceptions().filter(x => x.kind === 'override' && x.st !== 'passee');
+  const closed = closedWeekdays().map(i => JOURS_LONG[i]);
+  const def = (state.responsables || []).find(r => r.general);
+  return `
+    <div class="recap">
+      <div class="recap-title">Règles spéciales en cours et à venir${prevues.length ? ` (${prevues.length})` : ''}</div>
+      ${prevues.length ? prevues.slice(0, 3).map(x => `<div class="ov-mini">
+          <div class="ov-mini-main"><b>${fmtPeriod(x.item.date_debut, x.item.date_fin)}</b> <span class="exc-status ${x.st}">${PERIOD_LABEL[x.st]}</span>
+            <span>${esc(overrideSummary(x.item) + (x.item.motif ? ' — ' + x.item.motif : ''))}</span></div>
+          <div class="block-actions">
+            <button class="icon-btn edit" title="Modifier" onclick="openOverrideEditor(${x.item.id})">${ic('edit',16)}</button>
+            <button class="icon-btn del" title="Supprimer" onclick="removeOverride(${x.item.id})">${ic('trash',16)}</button>
+          </div></div>`).join('')
+        + (prevues.length > 3 ? `<p class="hint" style="margin:8px 0 0">${ic('info',14)}<span>Et ${prevues.length - 3} autre${prevues.length - 3 > 1 ? 's' : ''} : voir <a href="#" onclick="document.getElementById('exc-all').scrollIntoView({behavior:'smooth'});return false">Toutes les exceptions</a>.</span></p>` : '')
+        : `<p class="hint" style="margin:0">${ic('info',14)}<span>Aucune pour le moment : tous les jours ouverts suivent le réglage général ci-dessous.</span></p>`}
+    </div>
+    <div class="recap">
+      <div class="recap-title">Les autres jours (réglage général)</div>
+      <div class="recap-row"><span>Maximum par jour</span><b>${s.max_par_jour ?? '—'} rendez-vous</b></div>
+      <div class="recap-row"><span>Responsable par défaut</span><b>${esc(def ? (def.label || [def.prenom, def.nom].filter(Boolean).join(' ')) : (s.responsable_nom || '—'))}</b></div>
+      <div class="recap-row"><span>Fermé chaque</span><b>${closed.length ? closed.join(', ') : 'aucun jour'}</b></div>
+    </div>
+    ${prevues.length ? '' : `<div class="recap">
+      <div class="recap-title">Exemples d'utilisation</div>
+      <div class="recap-row"><span>Forte affluence (rentrée, fin d'année)</span><b>Max plus élevé</b></div>
+      <div class="recap-row"><span>Responsable en congé</span><b>Un remplaçant reçoit les demandes</b></div>
+      <div class="recap-row"><span>Journée de formation</span><b>Max plus bas (ex. 1)</b></div>
+    </div>`}`;
+}
 function renderExceptionsList() {
   const all = allExceptions();
   const past = all.filter(x => x.st === 'passee');
   const shown = state.showPastExceptions ? all : all.filter(x => x.st !== 'passee');
   return `
-    <div class="panel" style="margin-top:18px">
+    <div class="panel" id="exc-all" style="margin-top:18px">
       <div class="panel-head">
         <div>
           <h3>${ic('list', 18)} Toutes les exceptions</h3>
