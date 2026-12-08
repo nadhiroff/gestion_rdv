@@ -41,7 +41,7 @@
   body {
     margin: 0; font-family: 'Inter', sans-serif; color: var(--ink);
     background: linear-gradient(180deg, var(--bg-deep) 0%, var(--bg) 320px, var(--bg) 100%);
-    -webkit-font-smoothing: antialiased; min-height: 100vh; overflow-x: hidden;
+    -webkit-font-smoothing: antialiased; min-height: 100vh; overflow-x: hidden; overflow-x: clip; /* clip : pas de débordement, mais le menu ☰ peut rester collé en haut */
   }
   .display { font-family: 'Space Grotesk', sans-serif; }
   svg.ic { flex-shrink: 0; }
@@ -73,7 +73,7 @@
   .tab.active { background: #fff; color: var(--accent-dark); box-shadow: var(--shadow-sm); }
 
   /* ---------- Layout ---------- */
-  .page { max-width: 1440px; margin: 0 auto; padding: clamp(18px, 3vw, 34px) clamp(16px, 4vw, 40px) 70px; animation: fadeIn .35s ease; box-sizing: border-box; overflow-x: hidden; }
+  .page { max-width: 1440px; margin: 0 auto; padding: clamp(18px, 3vw, 34px) clamp(16px, 4vw, 40px) 70px; animation: fadeIn .35s ease; box-sizing: border-box; overflow-x: hidden; overflow-x: clip; }
   .client-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 22px; align-items: start; min-width: 0; }
   .client-grid > div { min-width: 0; }
   @media (max-width: 980px) { .client-grid { grid-template-columns: 1fr; } }
@@ -511,6 +511,13 @@
   .hol-main { display: flex; flex-direction: column; min-width: 0; }
   .hol-main b { font-size: .86rem; }
   .hol-main span { font-size: .78rem; color: var(--ink-soft); }
+  .hol-act { display: flex; align-items: center; gap: 6px; }
+  .hol-kind { font-size: .66rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: middle; margin-left: 4px; white-space: nowrap; }
+  .hol-kind.perso { background: #FFF3D1; color: #9A6A00; }
+  .hol-add { border-top: 1px solid var(--line); padding-top: 12px; }
+  .hol-add-title { font-size: .8rem; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+  .hol-check { display: flex; align-items: center; gap: 8px; font-size: .84rem; color: var(--ink); cursor: pointer; }
+  .hol-check input { width: 17px; height: 17px; accent-color: var(--accent); }
   .hol-tag { font-size: .74rem; font-weight: 700; color: #6B7385; background: var(--closed-soft); padding: 3px 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
   .hol-tag.ok { color: var(--success); background: var(--success-soft); }
   /* Détail des 7 prochains jours (Réglages › Activité) */
@@ -604,9 +611,13 @@
     .cal-card { padding: 14px; }
     /* Menu ☰ : le bouton remplace les onglets, la liste s'ouvre verticalement */
     .admin-logout-top { display: none; }
-    .admin-menu-toggle { display: flex; }
-    .admin-nav { display: none; flex-direction: column; flex-wrap: nowrap; gap: 4px; margin-top: -10px; }
+    .admin-menu-toggle { display: flex; margin-bottom: 0; box-shadow: 0 6px 16px rgba(23,35,90,.10); }
+    /* Le bouton ☰ reste collé sous la barre bleue : accessible même tout en bas de la page */
+    .admin-nav-wrap { position: sticky; top: calc(var(--topbar-h, 60px) + 8px); z-index: 25; margin-bottom: 18px; }
+    .admin-nav { display: none; flex-direction: column; flex-wrap: nowrap; gap: 4px; position: absolute; left: 0; right: 0; top: calc(100% + 6px); margin: 0;
+      max-height: calc(100dvh - var(--topbar-h, 60px) - 90px); overflow-y: auto; box-shadow: 0 14px 34px rgba(23,35,90,.22); }
     .admin-nav.open { display: flex; animation: slideDownToast .18s ease; }
+    .admin-nav-backdrop { position: fixed; inset: 0; z-index: 24; background: rgba(15,23,42,.25); }
     .admin-nav button { flex: none; width: 100%; justify-content: flex-start; padding: 13px 14px; }
     .admin-nav .nav-count { margin-left: auto; }
     .topbar-site { display: none; } /* « Voir le site » passe dans le menu ☰ */
@@ -1012,7 +1023,8 @@ function quitLogin() {
 /* ===================== Admin : data ===================== */
 async function loadAdminData() {
   try {
-    const [settings, blocked, overrides, responsables, slotSettings] = await Promise.all([api('/admin/settings'), api('/admin/blocked-dates'), api('/admin/date-overrides'), api('/admin/responsables'), api('/admin/slot-settings')]);
+    const [settings, blocked, overrides, responsables, slotSettings, feries] = await Promise.all([api('/admin/settings'), api('/admin/blocked-dates'), api('/admin/date-overrides'), api('/admin/responsables'), api('/admin/slot-settings'), api('/admin/jours-feries').catch(() => [])]);
+    state.joursFeries = feries; lastServer.feries = JSON.stringify(feries);
     state.slotSettings = slotSettings;
     state.adminSettings = settings;
     state.blockedDates = blocked;
@@ -1554,6 +1566,8 @@ function render() {
     </footer>
   `;
   attachFormListeners();
+  // Hauteur réelle de la barre bleue (le bouton ☰ se colle juste dessous)
+  const tb = document.querySelector('.topbar'); if (tb) document.documentElement.style.setProperty('--topbar-h', tb.offsetHeight + 'px');
   // Plus d'animation d'apparition après le 1er affichage (sinon tout « clignote » à chaque clic)
   requestAnimationFrame(() => document.documentElement.classList.add('settled'));
   if (keepLogin) {
@@ -2036,7 +2050,8 @@ function renderAdmin() {
       </div>
       <button class="btn btn-secondary btn-sm admin-logout-top" onclick="adminLogout()">${ic('logout',15)} Déconnexion</button>
     </div>
-    <!-- Téléphone : bouton ☰ qui ouvre la liste verticale ci-dessous (invisible sur ordinateur) -->
+    <!-- Téléphone : bouton ☰ toujours visible (collé sous la barre), la liste s'ouvre par-dessus la page -->
+    <div class="admin-nav-wrap">
     <button class="admin-menu-toggle ${state.adminMenuOpen ? 'open' : ''}" onclick="toggleAdminMenu()" aria-expanded="${state.adminMenuOpen}" aria-controls="admin-nav">
       <span class="amt-current">${ic({ rdv: 'users', reglages: 'settings', creneaux: 'clock', exceptions: 'calendar' }[section] || 'users', 17)} ${{ rdv: 'Rendez-vous', reglages: 'Réglages généraux', creneaux: 'Créneaux & responsables', exceptions: 'Congés & exceptions' }[section] || 'Rendez-vous'}</span>
       <span class="amt-icon">${ic(state.adminMenuOpen ? 'close' : 'menu', 20)}</span>
@@ -2049,6 +2064,8 @@ function renderAdmin() {
       <button class="admin-nav-extra" onclick="goToSite()">${ic('calendar', 16)} Voir le site</button>
       <button class="admin-nav-extra admin-nav-logout" onclick="state.adminMenuOpen = false; adminLogout()">${ic('logout', 16)} Déconnexion</button>
     </nav>
+    </div>
+    ${state.adminMenuOpen ? '<div class="admin-nav-backdrop" onclick="toggleAdminMenu()"></div>' : ''}
     ${body}
   </div>`;
 }
@@ -2238,27 +2255,76 @@ function beninHolidays(y) {
     [f('11', '01'), 'Toussaint'], [f('12', '25'), 'Noël'],
   ];
 }
+// Prochaine date (≥ aujourd'hui) d'un jour férié ajouté par l'admin
+function nextCustomHoliday(h, t) {
+  if (!h.annuel) return h.date >= t ? h.date : null;
+  const md = h.date.slice(5), y = Number(t.slice(0, 4));
+  const d = `${y}-${md}`;
+  return d >= t ? d : `${y + 1}-${md}`;
+}
 function renderHolidays() {
   const t = todayIso(), y = Number(t.slice(0, 4));
-  const list = [...beninHolidays(y), ...beninHolidays(y + 1)].filter(([d]) => d >= t).sort((a, b) => a[0].localeCompare(b[0])).slice(0, 4);
+  const auto = [...beninHolidays(y), ...beninHolidays(y + 1)].map(([d, nom]) => ({ d, nom, auto: true }));
+  const perso = (state.joursFeries || []).map(h => ({ d: nextCustomHoliday(h, t), nom: h.nom, auto: false, annuel: h.annuel, id: h.id })).filter(x => x.d);
+  const all = [...auto, ...perso].filter(x => x.d >= t).sort((a, b) => a.d.localeCompare(b.d));
+  const { items, html } = pageSlice('feries', all);
   const fermes = closedWeekdays();
-  const row = ([d, nom]) => {
-    const bloque = (state.blockedDates || []).some(b => d >= b.date_debut && d <= (b.date_fin || b.date_debut));
-    const ferme = fermes.includes(weekdayOf(d));
-    const j0 = new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
-    const jour = j0.charAt(0).toUpperCase() + j0.slice(1); // « Vendredi 25 décembre »
+  const row = (x) => {
+    const bloque = (state.blockedDates || []).some(b => x.d >= b.date_debut && x.d <= (b.date_fin || b.date_debut));
+    const ferme = fermes.includes(weekdayOf(x.d));
+    const j0 = new Date(x.d + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const jour = j0.charAt(0).toUpperCase() + j0.slice(1); // « Vendredi 25 décembre 2026 »
+    const tag = x.auto ? '<span class="hol-kind" title="Recalculé automatiquement chaque année">Automatique</span>'
+      : `<span class="hol-kind perso" title="${x.annuel ? 'Ajouté par vous, revient chaque année à la même date' : 'Ajouté par vous, pour cette date seulement'}">${x.annuel ? 'Chaque année' : 'Une fois'}</span>`;
     return `<div class="hol-row">
-        <div class="hol-main"><b>${esc(nom)}</b><span>${jour}</span></div>
-        ${bloque ? `<span class="hol-tag ok">${ic('check', 13)} Déjà bloqué</span>`
-          : ferme ? `<span class="hol-tag">Jour déjà fermé</span>`
-          : `<button class="btn btn-secondary btn-sm" onclick="prepHoliday('${d}', ${esc(JSON.stringify(nom))})">${ic('ban', 13)} Bloquer ce jour</button>`}
+        <div class="hol-main"><b>${esc(x.nom)} ${tag}</b><span>${jour}</span></div>
+        <div class="hol-act">
+          ${bloque ? `<span class="hol-tag ok">${ic('check', 13)} Déjà bloqué</span>`
+            : ferme ? `<span class="hol-tag">Jour déjà fermé</span>`
+            : `<button class="btn btn-secondary btn-sm" onclick="prepHoliday('${x.d}', ${esc(JSON.stringify(x.nom))})">${ic('ban', 13)} Bloquer ce jour</button>`}
+          ${x.auto ? '' : `<button class="icon-btn del" title="Retirer ce jour férié de la liste" aria-label="Retirer ${esc(x.nom)}" onclick="deleteHoliday(${x.id})">${ic('trash', 15)}</button>`}
+        </div>
       </div>`;
   };
   return `<div class="recap holidays">
       <div class="recap-title">Prochains jours fériés au Bénin</div>
-      ${list.map(row).join('')}
-      <p class="hint" style="margin:8px 0 0">${ic('info', 14)}<span>Les fêtes musulmanes (Ramadan, Tabaski, Maouloud) changent chaque année : ajoutez-les vous-même dès que leur date est annoncée.</span></p>
+      ${items.map(row).join('')}${html}
+      <p class="hint" style="margin:8px 0 10px">${ic('info', 14)}<span>Rien n'est bloqué automatiquement : cliquez sur « Bloquer ce jour » pour fermer la journée. Les fêtes à date connue (Noël, 1ᵉʳ janvier, Pâques…) se recalculent seules chaque année.</span></p>
+      <div class="hol-add">
+        <div class="hol-add-title">${ic('plus', 14)} Ajouter un jour férié</div>
+        <div class="row2">
+          <div class="field" style="margin-bottom:8px"><label for="h-nom">Nom</label><input id="h-nom" placeholder="Ex : Tabaski, Ramadan…" maxlength="120" /></div>
+          <div class="field" style="margin-bottom:8px"><label for="h-date">Date</label><input id="h-date" type="date" /></div>
+        </div>
+        <label class="hol-check"><input type="checkbox" id="h-annuel" /> Revient chaque année à la même date</label>
+        <p class="hint" style="margin:4px 0 10px">${ic('info', 14)}<span>Laissez décoché pour les fêtes dont la date change (Tabaski, Ramadan, Maouloud…) : ajoutez-les chaque année.</span></p>
+        <button id="btn-holiday" class="btn btn-secondary btn-sm" onclick="addHoliday()" disabled>${ic('plus', 14)} Ajouter</button>
+      </div>
     </div>`;
+}
+async function addHoliday() {
+  const nom = valOf('h-nom').trim(), date = valOf('h-date'), annuel = !!document.getElementById('h-annuel')?.checked;
+  if (!nom || !ISO_OK(date)) return;
+  const b = document.getElementById('btn-holiday'); setBtn(b, false);
+  try {
+    await api('/admin/jours-feries', { method: 'POST', body: JSON.stringify({ nom, date, annuel }) });
+    state.joursFeries = await api('/admin/jours-feries'); lastServer.feries = JSON.stringify(state.joursFeries);
+    showToast('success', `${nom} ajouté aux jours fériés.`);
+    render();
+  } catch (e) { showToast('error', e.message); setBtn(b, true); }
+}
+function deleteHoliday(id) {
+  const h = (state.joursFeries || []).find(x => x.id === id); if (!h) return;
+  showConfirmDialog({
+    title: 'Retirer ce jour férié ?',
+    message: `<b>${esc(h.nom)}</b> ne sera plus proposé dans la liste. Les jours déjà bloqués ne changent pas.`,
+    confirmLabel: 'Oui, retirer', cancelLabel: 'Non', danger: true,
+    onConfirm: async () => {
+      try { await api(`/admin/jours-feries/${id}`, { method: 'DELETE' }); state.joursFeries = await api('/admin/jours-feries'); lastServer.feries = JSON.stringify(state.joursFeries); showToast('success', 'Jour férié retiré.'); }
+      catch (e) { showToast('error', e.message); }
+      render();
+    },
+  });
 }
 // Remplit le formulaire (date + motif) : il reste à vérifier puis cliquer « Bloquer »
 function prepHoliday(d, nom) {
@@ -2318,7 +2384,10 @@ function setAdminSection(s) {
   goAdminSection(s);
 }
 function goAdminSection(s) {
+  const changed = s !== state.adminSection;
   state.adminSection = s;
+  // Téléphone : on remonte au début de la nouvelle rubrique (sinon on reste tout en bas)
+  if (changed && window.matchMedia('(max-width: 600px)').matches) setTimeout(() => window.scrollTo({ top: 0, behavior: 'smooth' }), 0);
   state.adminMenuOpen = false; // referme le menu ☰ sur téléphone après le choix
   try { localStorage.setItem('rdv_admin_section', s); } catch (e) {}
   render();
@@ -2838,7 +2907,7 @@ function pickOverrideResp(val) {
   updateFormButtons();
 }
 // ---- Pagination : une page à la fois, boutons « Précédent / Suivant » ----
-const PER_PAGE = { rdv: 10, resp: 5, exc: 6 };
+const PER_PAGE = { rdv: 10, resp: 5, exc: 6, feries: 4 };
 function pageSlice(key, list, focusIndex = -1) {
   const per = PER_PAGE[key] || 10, pages = Math.max(1, Math.ceil(list.length / per));
   if (!state.pages) state.pages = {};
@@ -2958,6 +3027,7 @@ function updateFormButtons() {
     const changed = r && (p !== (r.prenom || '') || n !== (r.nom || '') || e !== (r.email || '').toLowerCase() || (state.editRespCiv || '') !== (r.civilite || ''));
     setBtn(document.getElementById('btn-resp-save'), !!changed && !!p && !!n && !!state.editRespCiv && (!e || EMAIL_OK(e)));
   }
+  setBtn(document.getElementById('btn-holiday'), !!valOf('h-nom').trim() && ISO_OK(valOf('h-date')));
   if (document.getElementById('a-max')) {
     const af = readAnnulForm();
     setBtn(document.querySelector('.btn-save-settings[data-part="annul"]'), !state.settingsSaving && annulDirty() && !!af);
@@ -2988,7 +3058,7 @@ function togglePw(id, btn) {
 function hasUnsavedChanges() {
   if (state.view !== 'admin' || !state.adminToken) return false;
   if (respDirty() || joursDirty() || slotDirty() || annulDirty()) return true;
-  return ['c-current', 'c-new', 'c-confirm', 'b-debut', 'b-fin', 'b-motif', 'o-debut', 'o-fin', 'o-max', 'o-nom', 'o-email', 'o-motif']
+  return ['h-nom', 'h-date', 'c-current', 'c-new', 'c-confirm', 'b-debut', 'b-fin', 'b-motif', 'o-debut', 'o-fin', 'o-max', 'o-nom', 'o-email', 'o-motif']
     .some(id => { const el = document.getElementById(id); return el && el.value !== el.defaultValue; });
 }
 window.addEventListener('beforeunload', e => { if (hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } });
@@ -3277,7 +3347,7 @@ async function pollAdmin() {
   if (to) params.set('to', to);
   if (status) params.set('status', status);
   try {
-    const [bookings, stats, month, settings, blocked, overrides, slotSet, resps] = await Promise.all([
+    const [bookings, stats, month, settings, blocked, overrides, slotSet, resps, feries] = await Promise.all([
       api('/admin/bookings?' + params.toString()),
       api('/admin/stats'),
       api(`/public/month?year=${state.cursor.year}&month=${state.cursor.month}`),
@@ -3286,6 +3356,7 @@ async function pollAdmin() {
       api('/admin/date-overrides'),
       api('/admin/slot-settings'),
       api('/admin/responsables'),
+      api('/admin/jours-feries').catch(() => state.joursFeries || []),
     ]);
     // Réglages / congés / règles spéciales modifiés AILLEURS (autre onglet, téléphone du DG…)
     let configChanged = false;
@@ -3296,6 +3367,8 @@ async function pollAdmin() {
     const sSl = JSON.stringify(slotSet), sR = JSON.stringify(resps);
     if (sSl !== lastServer.slots) { state.slotSettings = slotSet; lastServer.slots = sSl; configChanged = true; }
     if (sR !== lastServer.resps && state.editResp == null) { state.responsables = resps; lastServer.resps = sR; configChanged = true; }
+    const sF = JSON.stringify(feries);
+    if (sF !== lastServer.feries) { state.joursFeries = feries; lastServer.feries = sF; configChanged = true; }
 
     const sig = JSON.stringify([bookings, stats, month]);
     const dataChanged = sig !== lastAdminSig;

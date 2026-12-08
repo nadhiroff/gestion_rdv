@@ -114,9 +114,14 @@ changement de filtre revient à la page 1 ; le lien d'un email ouvre directement
 Dans une **règle spéciale**, une liste permet de choisir un responsable existant (son nom et son
 email sont remplis automatiquement), et un **aperçu** résume la règle avant de l'enregistrer.
 *Réglages › Activité* détaille les **7 prochains jours** (ouvert / complet / fermé, places prises ;
-un clic ouvre les rendez-vous du jour). *Congés › Bloquer une période* propose les **prochains jours
-fériés du Bénin** (dates fixes et fêtes liées à Pâques) à bloquer en un clic ; les fêtes musulmanes,
-dont la date change chaque année, sont à ajouter soi-même.
+un clic ouvre les rendez-vous du jour). *Congés › Bloquer une période* liste les **prochains jours
+fériés** : ceux du Bénin à date connue (Noël, 1ᵉʳ janvier, fêtes liées à Pâques…) se recalculent
+seuls chaque année, et l'admin **ajoute les siens** (nom + date, « chaque année » ou « une seule
+fois » pour les fêtes à date variable comme la Tabaski) et peut les retirer. **Rien n'est bloqué
+automatiquement** : un clic sur « Bloquer ce jour » prépare le blocage, à confirmer.
+
+Sur téléphone, le bouton **☰** reste collé sous la barre du haut : le menu s'ouvre de n'importe où
+dans la page, et le choix d'une rubrique ramène en haut de celle-ci.
 
 | Action | Ce qui se passe |
 |---|---|

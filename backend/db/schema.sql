@@ -93,3 +93,11 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 INSERT INTO settings (id, max_par_jour, jours_fermes, admin_code_hash)
 VALUES (1, 3, '6', '')
 ON DUPLICATE KEY UPDATE id = id;
+-- Jours fériés ajoutés par l'admin (annuel = même date chaque année ; sinon une seule fois)
+CREATE TABLE IF NOT EXISTS jours_feries (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  nom VARCHAR(120) NOT NULL,
+  date DATE NOT NULL,
+  annuel TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

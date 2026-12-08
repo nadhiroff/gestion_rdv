@@ -1426,6 +1426,35 @@ app.put('/api/admin/responsables/:id', asyncHandler(async (req, res) => {
   publish('admin', 'responsables'); publish('public', 'planning');
   res.json({ ok: true, warning: !actif && c.n ? `Ce responsable a encore ${c.n} rendez-vous à venir : ils sont conservés, pensez à les réattribuer si besoin.` : null });
 }));
+// ---------- Jours fériés ajoutés par l'admin ----------
+// (les fêtes connues — Noël, 1er janvier, Pâques… — sont calculées par la page chaque année)
+app.get('/api/admin/jours-feries', asyncHandler(async (req, res) => {
+  const [rows] = await pool.query("SELECT id, nom, DATE_FORMAT(date, '%Y-%m-%d') date, annuel FROM jours_feries ORDER BY MONTH(date), DAY(date), id");
+  res.json(rows.map((r) => ({ ...r, annuel: !!r.annuel })));
+}));
+app.post('/api/admin/jours-feries', asyncHandler(async (req, res) => {
+  const nom = String((req.body || {}).nom ?? '').trim(), date = String((req.body || {}).date ?? '').trim();
+  const annuel = req.body.annuel === true || req.body.annuel === 1 || req.body.annuel === 'true';
+  if (!nom || nom.length > 120) return res.status(400).json({ error: 'Nom du jour férié obligatoire (120 caractères max).' });
+  if (!V.isIsoDate(date)) return res.status(400).json({ error: 'Date invalide.' });
+  const [[dup]] = annuel
+    ? await pool.query('SELECT id FROM jours_feries WHERE annuel = 1 AND MONTH(date) = MONTH(?) AND DAY(date) = DAY(?)', [date, date])
+    : await pool.query('SELECT id FROM jours_feries WHERE annuel = 0 AND date = ?', [date]);
+  if (dup) return res.status(409).json({ error: 'Un jour férié existe déjà à cette date.' });
+  const [[{ n }]] = await pool.query('SELECT COUNT(*) n FROM jours_feries');
+  if (n >= 200) return res.status(409).json({ error: 'Trop de jours fériés enregistrés (200 au maximum).' });
+  const [r] = await pool.query('INSERT INTO jours_feries (nom, date, annuel) VALUES (?, ?, ?)', [nom, date, annuel]);
+  publish('admin', 'jours-feries');
+  res.status(201).json({ id: r.insertId, nom, date, annuel });
+}));
+app.delete('/api/admin/jours-feries/:id', asyncHandler(async (req, res) => {
+  const id = V.validId(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Introuvable' });
+  const [r] = await pool.query('DELETE FROM jours_feries WHERE id = ?', [id]);
+  if (!r.affectedRows) return res.status(404).json({ error: 'Ce jour férié a déjà été supprimé.' });
+  publish('admin', 'jours-feries');
+  res.json({ ok: true });
+}));
 // Choisir le responsable par défaut directement depuis la liste (étoile) : les Réglages suivent
 app.post('/api/admin/responsables/:id/default', asyncHandler(async (req, res) => {
   const id = V.validId(req.params.id);
