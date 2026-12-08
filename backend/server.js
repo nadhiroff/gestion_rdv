@@ -1628,16 +1628,22 @@ app.get('/api/admin/stats', asyncHandler(async (req, res) => {
   const [taken] = await pool.query("SELECT date, COUNT(*) AS n FROM bookings WHERE date BETWEEN ? AND ? AND status IN ('pending','accepted') GROUP BY date", [today, fin]);
   const takenMap = Object.fromEntries(taken.map((t) => [t.date, Number(t.n)]));
   let capacite = 0, pris = 0;
+  const jours = []; // détail jour par jour (affiché dans Réglages)
   for (const iso of days) {
-    if (fermes.includes(weekdayIndex(iso)) || blocked.some((b) => iso >= b.date_debut && iso <= b.date_fin)) continue;
-    capacite += Number(effectiveForDate(settings, pickOverrideForDate(overrides, iso)).max) || 0;
-    pris += takenMap[iso] || 0;
+    const ferme = fermes.includes(weekdayIndex(iso)), bloque = blocked.some((b) => iso >= b.date_debut && iso <= b.date_fin);
+    const ov = pickOverrideForDate(overrides, iso);
+    const max = Number(effectiveForDate(settings, ov).max) || 0, n = takenMap[iso] || 0;
+    jours.push({ date: iso, statut: ferme ? 'ferme' : bloque ? 'bloque' : n >= max ? 'complet' : 'ouvert', pris: n, max, special: !!ov });
+    if (ferme || bloque) continue;
+    capacite += max;
+    pris += n;
   }
   res.json({
     en_attente: Number(c.en_attente) || 0,
     a_venir: Number(c.a_venir) || 0,
     annulations_30j: Number(c.annulations_30j) || 0,
     semaine: { pris, capacite },
+    jours,
   });
 }));
 

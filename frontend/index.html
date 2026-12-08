@@ -504,6 +504,30 @@
   .resp-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius-sm); }
   .resp-row.off { opacity: .6; }
   /* Choix Monsieur / Madame (formule de politesse des emails) */
+  /* Jours fériés (Congés › Bloquer une période) */
+  .holidays { margin-top: 4px; }
+  .hol-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px dashed var(--line); }
+  .hol-row:first-of-type { border-top: none; }
+  .hol-main { display: flex; flex-direction: column; min-width: 0; }
+  .hol-main b { font-size: .86rem; }
+  .hol-main span { font-size: .78rem; color: var(--ink-soft); }
+  .hol-tag { font-size: .74rem; font-weight: 700; color: #6B7385; background: var(--closed-soft); padding: 3px 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
+  .hol-tag.ok { color: var(--success); background: var(--success-soft); }
+  /* Détail des 7 prochains jours (Réglages › Activité) */
+  .days7 { display: grid; gap: 4px; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+  .d7 { display: grid; grid-template-columns: minmax(0, 1.3fr) 74px 52px minmax(40px, 1fr); align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; text-decoration: none; color: var(--ink); font-size: .82rem; }
+  .d7:hover { background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
+  .d7-day { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .d7-day i { font-style: normal; color: #D99A00; }
+  .d7-st { font-size: .72rem; font-weight: 700; text-align: center; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+  .d7.complet .d7-st { background: var(--danger-soft); color: var(--danger); }
+  .d7.ferme .d7-st, .d7.bloque .d7-st { background: var(--closed-soft); color: #6B7385; }
+  .d7.ferme, .d7.bloque { color: var(--ink-soft); }
+  .d7-n { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .d7-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .d7-bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .d7.complet .d7-bar i { background: var(--danger); }
+  @media (max-width: 420px) { .d7 { grid-template-columns: minmax(0, 1fr) 66px 44px; } .d7-bar { display: none; } }
   .def-resp-info { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; margin-top: 8px; padding: 10px 12px; background: var(--surface-tint); border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: .84rem; color: var(--ink-soft); }
   .def-resp-info span { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
   .def-resp-info a { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-weight: 600; text-decoration: none; white-space: nowrap; }
@@ -1065,7 +1089,28 @@ function renderActivity() {
           </div>
           <div class="act-bar-label"><span>Remplissage des 7 prochains jours</span><b>${st.semaine.pris} / ${st.semaine.capacite} places (${pct} %)</b></div>
           <div class="act-bar"><div style="width:${Math.min(pct, 100)}%"></div></div>
+          ${(st.jours || []).length ? `
+          <div class="days7" role="list" aria-label="Les 7 prochains jours">
+            ${st.jours.map(j => {
+              const lab = { ouvert: 'Ouvert', complet: 'Complet', ferme: 'Fermé', bloque: 'Bloqué' }[j.statut];
+              const p = j.max ? Math.min(100, Math.round(j.pris / j.max * 100)) : 0;
+              const d = new Date(j.date + 'T12:00:00');
+              const nom0 = d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+              const nom = nom0.charAt(0).toUpperCase() + nom0.slice(1); // « Mer. 9 déc. »
+              return `<a href="#" role="listitem" class="d7 ${j.statut}" onclick="openAdminDay('${j.date}');return false" title="Voir les rendez-vous de ce jour">
+                <span class="d7-day">${j.date === todayIso() ? 'Aujourd’hui' : esc(nom)}${j.special ? ' <i title="Règle spéciale">★</i>' : ''}</span>
+                <span class="d7-st">${lab}</span>
+                ${j.statut === 'ferme' || j.statut === 'bloque' ? '<span class="d7-n">—</span><span class="d7-bar"></span>' : `<span class="d7-n">${j.pris} / ${j.max}</span><span class="d7-bar"><i style="width:${p}%"></i></span>`}
+              </a>`;
+            }).join('')}
+          </div>` : ''}
         </div>`;
+}
+// Ouvre la rubrique Rendez-vous filtrée sur un jour (depuis le détail des 7 prochains jours)
+function openAdminDay(iso) {
+  state.filters = { date: iso, from: '', to: '', status: '' };
+  setAdminSection('rdv');
+  loadBookings();
 }
 function pickAdminSlot(h) {
   const f = state.slotForm, x = f.free && f.free.slots.find(s => s.heure === h);
@@ -1917,6 +1962,7 @@ function renderAdmin() {
         </div>
         <div class="field"><label>Motif (optionnel)</label><input id="b-motif" value="${esc(state.newBlock.motif)}" placeholder="Congés, formation, jour férié..." /></div>
         <p class="hint">${ic('info',14)}<span>Le motif (ex. « Congés ») est <b>affiché aux visiteurs</b> dans le bandeau « Période bloquée ». Laissez-le vide pour ne rien afficher.</span></p>
+        ${renderHolidays()}
         <div class="panel-foot">
           <button id="btn-block" class="btn btn-primary btn-sm" onclick="submitBlockedDate()" disabled>${state.blockSaving ? '<span class="spinner"></span> Envoi…' : state.newBlock.id ? ic('check',15) + ' Mettre à jour' : ic('plus',15) + ' Bloquer'}</button>
           ${state.newBlock.id ? `<button class="btn btn-ghost btn-sm" onclick="cancelEditBlock()">Annuler</button>` : ''}
@@ -1947,6 +1993,7 @@ function renderAdmin() {
           <div class="field"><label>Son email</label><input id="o-email" type="email" value="${esc(state.newOverride.responsable_email)}" placeholder="Rempli automatiquement" readonly tabindex="-1" class="locked" /></div>
         </div>
         <div class="field"><label>Motif (optionnel)</label><input id="o-motif" value="${esc(state.newOverride.motif)}" placeholder="Ex: forte affluence, remplaçant..." /></div>
+        <div class="recap" id="o-preview-box"><div class="recap-title">Aperçu de la règle</div><div id="o-preview">${overridePreview()}</div></div>
         <div class="panel-foot">
           <button id="btn-override" class="btn btn-primary btn-sm" onclick="submitOverride()" disabled>${state.overrideSaving ? '<span class="spinner"></span> Envoi…' : state.newOverride.id ? ic('check',15) + ' Mettre à jour' : ic('plus',15) + ' Ajouter la règle'}</button>
           ${state.newOverride.id ? `<button class="btn btn-ghost btn-sm" onclick="cancelEditOverride()">Annuler</button>` : ''}
@@ -2173,6 +2220,54 @@ function prefillBlock(iso) {
 function prefillOverride(iso) {
   state.newOverride = { id: null, date_debut: iso, date_fin: '', max_par_jour: '', responsable_nom: '', responsable_email: '', motif: '' };
   goToExceptions('override-form-anchor');
+}
+// ---- Jours fériés du Bénin (dates fixes + fêtes liées à Pâques) : préparer le blocage en un clic ----
+function easterSunday(y) { // calcul de Pâques (algorithme de Meeus)
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+function beninHolidays(y) {
+  const p = easterSunday(y), f = (m, d) => `${y}-${m}-${d}`;
+  return [
+    [f('01', '01'), 'Jour de l’an'], [f('01', '10'), 'Fête des religions traditionnelles (Vodun)'],
+    [addDays(p, 1), 'Lundi de Pâques'], [f('05', '01'), 'Fête du Travail'], [addDays(p, 39), 'Ascension'],
+    [addDays(p, 50), 'Lundi de Pentecôte'], [f('08', '01'), 'Fête de l’Indépendance'], [f('08', '15'), 'Assomption'],
+    [f('11', '01'), 'Toussaint'], [f('12', '25'), 'Noël'],
+  ];
+}
+function renderHolidays() {
+  const t = todayIso(), y = Number(t.slice(0, 4));
+  const list = [...beninHolidays(y), ...beninHolidays(y + 1)].filter(([d]) => d >= t).sort((a, b) => a[0].localeCompare(b[0])).slice(0, 4);
+  const fermes = closedWeekdays();
+  const row = ([d, nom]) => {
+    const bloque = (state.blockedDates || []).some(b => d >= b.date_debut && d <= (b.date_fin || b.date_debut));
+    const ferme = fermes.includes(weekdayOf(d));
+    const j0 = new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+    const jour = j0.charAt(0).toUpperCase() + j0.slice(1); // « Vendredi 25 décembre »
+    return `<div class="hol-row">
+        <div class="hol-main"><b>${esc(nom)}</b><span>${jour}</span></div>
+        ${bloque ? `<span class="hol-tag ok">${ic('check', 13)} Déjà bloqué</span>`
+          : ferme ? `<span class="hol-tag">Jour déjà fermé</span>`
+          : `<button class="btn btn-secondary btn-sm" onclick="prepHoliday('${d}', ${esc(JSON.stringify(nom))})">${ic('ban', 13)} Bloquer ce jour</button>`}
+      </div>`;
+  };
+  return `<div class="recap holidays">
+      <div class="recap-title">Prochains jours fériés au Bénin</div>
+      ${list.map(row).join('')}
+      <p class="hint" style="margin:8px 0 0">${ic('info', 14)}<span>Les fêtes musulmanes (Ramadan, Tabaski, Maouloud) changent chaque année : ajoutez-les vous-même dès que leur date est annoncée.</span></p>
+    </div>`;
+}
+// Remplit le formulaire (date + motif) : il reste à vérifier puis cliquer « Bloquer »
+function prepHoliday(d, nom) {
+  state.newBlock = { ...state.newBlock, id: null, date_debut: d, date_fin: '', motif: nom };
+  render();
+  const btn = document.getElementById('btn-block');
+  updateFormButtons();
+  btn?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  showToast('success', `${nom} : vérifiez puis cliquez sur « Bloquer ».`);
 }
 function quickBlock(kind) {
   const t = todayIso();
@@ -2831,9 +2926,27 @@ function overrideProblem() {
   if (e && !EMAIL_OK(e)) return 'email';
   return '';
 }
+// Aperçu en clair de la règle spéciale en cours de saisie (mis à jour pendant la frappe)
+function overridePreview() {
+  const d = valOf('o-debut') || state.newOverride.date_debut, f = valOf('o-fin') || state.newOverride.date_fin;
+  const m = (document.getElementById('o-max') ? valOf('o-max') : String(state.newOverride.max_par_jour ?? '')).trim();
+  const n = (document.getElementById('o-nom') ? valOf('o-nom') : state.newOverride.responsable_nom || '').trim();
+  const e = (document.getElementById('o-email') ? valOf('o-email') : state.newOverride.responsable_email || '').trim();
+  const s = state.adminSettings || {};
+  if (!d) return `<p class="hint" style="margin:0">${ic('info', 14)}<span>Choisissez au moins la date de début : le résumé de la règle s'affichera ici avant que vous l'enregistriez.</span></p>`;
+  const fmt = x => { const t = new Date(x + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); return t; };
+  const nbJours = f && f >= d ? Math.round((new Date(f + 'T12:00:00') - new Date(d + 'T12:00:00')) / 864e5) + 1 : 1;
+  const ligne = (lab, val) => `<div class="recap-row"><span>${lab}</span><b>${val}</b></div>`;
+  return ligne('Période', f && f !== d ? `du ${fmt(d)}<br>au ${fmt(f)} (${nbJours} jours)` : `le ${fmt(d)}`)
+    + ligne('Maximum par jour', m ? `${esc(m)} rendez-vous <span style="font-weight:500;color:var(--ink-soft)">(au lieu de ${s.max_par_jour})</span>` : `${s.max_par_jour} (inchangé)`)
+    + ligne('Reçoit les emails', n || e ? `${esc(n || e)}${e && n ? `<br><span style="font-weight:500;color:var(--ink-soft)">${esc(e)}</span>` : ''}` : `${esc(s.responsable_nom || '—')} <span style="font-weight:500;color:var(--ink-soft)">(responsable habituel)</span>`)
+    + (f && f < d ? `<p class="msg error" style="margin:8px 0 0">${ic('ban', 14)} La date de fin est avant la date de début.</p>` : '')
+    + (!m && !n && !e ? `<p class="hint" style="margin:8px 0 0">${ic('info', 14)}<span>Indiquez un autre maximum et/ou choisissez un responsable : sinon la règle ne change rien.</span></p>` : '');
+}
 function setBtn(el, enabled) { if (el) { el.disabled = !enabled; el.setAttribute('aria-disabled', String(!enabled)); } }
 function updateFormButtons() {
   if (state.view !== 'admin') return;
+  const op = document.getElementById('o-preview'); if (op) op.innerHTML = overridePreview();
   // « Enregistrer » enregistre tout le formulaire : actif si SA partie a changé et que le tout est valide
   const formOk = !document.getElementById('s-max') || !respDirty() || !!readSettingsForm();
   setBtn(document.querySelector('.btn-save-settings[data-part="resp"]'), !state.settingsSaving && respDirty() && formOk);

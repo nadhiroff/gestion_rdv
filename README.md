@@ -112,7 +112,11 @@ Les listes longues sont **paginées** (« ‹ Précédent · Page 1 / 3 · Suiva
 responsables par 5, exceptions par 6. La page reste la même lors des mises à jour automatiques ; un
 changement de filtre revient à la page 1 ; le lien d'un email ouvre directement la bonne page.
 Dans une **règle spéciale**, une liste permet de choisir un responsable existant (son nom et son
-email sont remplis automatiquement).
+email sont remplis automatiquement), et un **aperçu** résume la règle avant de l'enregistrer.
+*Réglages › Activité* détaille les **7 prochains jours** (ouvert / complet / fermé, places prises ;
+un clic ouvre les rendez-vous du jour). *Congés › Bloquer une période* propose les **prochains jours
+fériés du Bénin** (dates fixes et fêtes liées à Pâques) à bloquer en un clic ; les fêtes musulmanes,
+dont la date change chaque année, sont à ajouter soi-même.
 
 | Action | Ce qui se passe |
 |---|---|
