@@ -1750,11 +1750,19 @@ app.post('/api/public/cancel/:token', cancelLimiter, asyncHandler(async (req, re
 // Sert le frontend (frontend/index.html) à la racine, pour pouvoir ouvrir
 // directement http://localhost:4000 sans Apache en local.
 const FRONTEND_DIR = require('path').join(__dirname, '..', 'frontend');
-app.use(express.static(FRONTEND_DIR));
-// Espace administrateur sur son propre lien : http://localhost:4000/admin
-app.get(['/admin', '/admin/'], (req, res) => res.sendFile(require('path').join(FRONTEND_DIR, 'index.html')));
+// Pages HTML jamais gardées en cache par le navigateur : chacun reçoit toujours la dernière version
+// (Edge ressortait une ancienne copie de /admin, alors que /admin/ — jamais visitée — fonctionnait).
+const NO_CACHE = 'no-store, no-cache, must-revalidate, max-age=0';
+app.use(express.static(FRONTEND_DIR, {
+  setHeaders: (res, file) => { if (file.endsWith('.html')) { res.setHeader('Cache-Control', NO_CACHE); res.setHeader('Pragma', 'no-cache'); res.setHeader('Expires', '0'); } },
+}));
+const sendIndex = (req, res) => res.sendFile(require('path').join(FRONTEND_DIR, 'index.html'), {
+  cacheControl: false, lastModified: false, etag: false, headers: { 'Cache-Control': NO_CACHE, Pragma: 'no-cache', Expires: '0' },
+});
+// Espace administrateur sur son propre lien : /admin (avec ou sans « / » final, quelle que soit la casse)
+app.get(/^\/admin\/?$/i, sendIndex);
 // Page « Annuler mon rendez-vous » (lien envoyé par email)
-app.get('/annuler/:token', (req, res) => res.sendFile(require('path').join(FRONTEND_DIR, 'index.html')));
+app.get('/annuler/:token', sendIndex);
 
 // Middleware d'erreur global : capte tout ce qui n'a pas été géré plus haut
 // et répond proprement au lieu de laisser la requête planter le serveur.

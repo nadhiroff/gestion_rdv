@@ -541,7 +541,9 @@
   .slot-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .slot-chip:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 1px; }
   .hp-field { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; } /* piège à robots */
-  .auth-wait { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 160px; color: var(--ink-soft); font-weight: 600; }
+  .auth-wait { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 160px; color: var(--ink-soft); font-weight: 600; opacity: 0; animation: fadeIn .25s ease .5s forwards; }
+  /* La boîte du code n'apparaît en douceur qu'une seule fois (pas à chaque redessin de la page) */
+  .login-box.no-anim:not(.shake), .login-overlay.no-anim { animation: none !important; }
   .auth-wait .spinner { border-color: var(--accent-soft); border-top-color: var(--accent); }
   .legal-box { max-width: 680px; }
   .legal-body { max-height: min(70vh, 640px); overflow-y: auto; font-size: 0.88rem; line-height: 1.6; color: var(--ink); }
@@ -637,7 +639,7 @@ const isLocalDev = ['localhost', '127.0.0.1', '', '::1'].includes(window.locatio
 const API = isLocalDev ? API_DEV_URL : '/api';
 
 function isAdminUrl() {
-  return /\/admin\/?$/.test(window.location.pathname) || window.location.hash === '#admin';
+  return /\/admin\/?$/i.test(window.location.pathname) || window.location.hash === '#admin';
 }
 // Lien reçu par email : /annuler/<code secret de 64 caractères>
 function cancelTokenFromUrl() {
@@ -1443,6 +1445,9 @@ function removeOverride(id) {
 /* ===================== Rendu ===================== */
 function render() {
   const app = document.getElementById('app');
+  // Boîte du code déjà à l'écran : on la redessine sans la refaire apparaître, et sans perdre le code tapé
+  const oldCode = document.getElementById('admin-code');
+  const keepLogin = oldCode ? { value: oldCode.value, focus: document.activeElement === oldCode, pos: oldCode.selectionStart } : null;
   app.innerHTML = `
     <div class="topbar">
       <div class="brand">
@@ -1503,6 +1508,12 @@ function render() {
   attachFormListeners();
   // Plus d'animation d'apparition après le 1er affichage (sinon tout « clignote » à chaque clic)
   requestAnimationFrame(() => document.documentElement.classList.add('settled'));
+  if (keepLogin) {
+    document.querySelector('.login-box')?.classList.add('no-anim');
+    document.querySelector('.login-overlay')?.classList.add('no-anim');
+    const c = document.getElementById('admin-code');
+    if (c) { c.value = keepLogin.value; if (keepLogin.focus) { c.focus(); try { c.setSelectionRange(keepLogin.pos, keepLogin.pos); } catch (e) {} } }
+  }
   document.querySelectorAll('#app .modal-overlay[data-m]').forEach(m => { if (openModals.has(m.dataset.m)) m.classList.add('no-anim'); });
   openModals = new Set([...document.querySelectorAll('#app .modal-overlay[data-m]')].map(m => m.dataset.m));
   if (state.slotForm.bookingId && document.getElementById('slot-form-container')) renderSlotForm(); // garde le formulaire ouvert
@@ -1723,7 +1734,8 @@ function renderBookingModal() {
 function renderAdmin() {
   // Session en cours de vérification (actualisation, retour après une absence) : écran neutre, pas le formulaire du code
   if (state.authChecking || (state.adminToken && !state.adminSettings)) {
-    return `<div class="page"><div class="panel auth-wait"><span class="spinner"></span> Chargement de l'espace admin…</div></div>`;
+    // Écran neutre : le petit message n'apparaît que si la vérification dure (sinon rien ne « flashe »)
+    return `<div class="page"><div class="auth-wait"><span class="spinner"></span> Chargement de l'espace admin…</div></div>`;
   }
   if (!state.adminToken) {
     return `
