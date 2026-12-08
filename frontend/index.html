@@ -504,6 +504,10 @@
   .resp-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius-sm); }
   .resp-row.off { opacity: .6; }
   /* Choix Monsieur / Madame (formule de politesse des emails) */
+  .def-resp-info { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; margin-top: 8px; padding: 10px 12px; background: var(--surface-tint); border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: .84rem; color: var(--ink-soft); }
+  .def-resp-info span { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+  .def-resp-info a { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-weight: 600; text-decoration: none; white-space: nowrap; }
+  .def-resp-info a:hover { text-decoration: underline; }
   input.locked { background: var(--surface-tint); color: var(--ink-soft); cursor: not-allowed; border-style: dashed; }
   input.locked:focus { outline: none; box-shadow: none; }
   .civ-tag { color: var(--ink-soft); font-weight: 600; }
@@ -799,7 +803,6 @@ function civPicker(scope, value, label) {
 function pickCiv(scope, v, el) {
   if (scope === 'form') { state.form.civilite = v; if (/Monsieur ou Madame/.test(state.formError || '')) { state.formError = ''; const m = document.querySelector('.modal-body .msg.error'); if (m) m.remove(); } }
   else if (scope === 'new') state.newRespCiv = v;
-  else if (scope === 'gen') { if (state.adminSettings) state.adminSettings.general = { ...genOf(state.adminSettings), civilite: v }; }
   else state.editRespCiv = v;
   // Mise à jour sur place (pas de redessin = pas de clignotement)
   const g = el.parentElement; g.classList.remove('need');
@@ -1326,7 +1329,7 @@ function toggleClosedWeekday(idx) {
   const has = arr.includes(idx);
   // garde ce qui a été tapé (nom, email, max) avant de redessiner la page
   const v = id => { const el = document.getElementById(id); return el ? el.value : null; };
-  if (v('s-nom') !== null) state.adminSettings.general = { ...genOf(state.adminSettings), id: v('s-resp') && v('s-resp') !== 'new' ? Number(v('s-resp')) : null, prenom: v('s-prenom'), nom: v('s-nom'), email: v('s-email') };
+  // (le choix du responsable par défaut et le maximum tapés sont gardés par renderKeepingEdits)
   if (v('s-max') !== null) state.adminSettings.max_par_jour = Number(v('s-max')) || 1;
   state.adminSettings.jours_fermes = (has ? arr.filter(i => i !== idx) : [...arr, idx]).join(',');
   render();
@@ -1829,22 +1832,17 @@ function renderAdmin() {
         <h3>${ic('user', 18)} Responsable &amp; capacité</h3>
         <div class="sub">Qui reçoit les notifications, et combien de rendez-vous par jour</div>
         ${(() => {
-          const g = s.general || { id: null, civilite: '', prenom: '', nom: '', email: '' };
+          const g = s.general || { id: null };
           const opts = (state.responsables || []).filter(r => r.actif || r.id === g.id);
+          if (!opts.length) return `<div class="field"><label>Responsable par défaut</label>
+            <p class="msg error" style="margin-top:0">${ic('ban', 15)} Aucun responsable : ajoutez-en un dans <a href="#" onclick="setAdminSection('creneaux');return false">Créneaux &amp; responsables</a>.</p></div>`;
           return `
         <div class="field"><label for="s-resp">Responsable par défaut</label>
           <select id="s-resp" onchange="pickDefaultInSettings(this.value)">
-            ${opts.map(r => `<option value="${r.id}" ${r.id === g.id ? 'selected' : ''}>${esc(r.label || r.nom)}${r.email ? ' — ' + esc(r.email) : ''}</option>`).join('')}
-            <option value="new" ${g.id ? '' : 'selected'}>➕ Nouveau responsable…</option>
+            ${opts.map(r => `<option value="${r.id}" ${r.id === g.id ? 'selected' : ''}>${esc(r.label || r.nom)}</option>`).join('')}
           </select>
-          <p class="hint" style="margin-top:6px">${ic('info', 14)}<span>Le même que l'étoile ${ic('star', 12)} de la liste « Responsables » : une modification ici met à jour sa fiche, et inversement.</span></p>
-        </div>
-        <div class="field"><label>Civilité</label>${civPicker('gen', g.civilite || '', 'Civilité du responsable par défaut')}</div>
-        <div class="row2">
-          <div class="field"><label for="s-prenom">Prénom</label><input id="s-prenom" value="${esc(g.prenom || '')}" placeholder="Ex : Moussa" /></div>
-          <div class="field"><label for="s-nom">Nom</label><input id="s-nom" value="${esc(g.nom || '')}" placeholder="Ex : Traoré" /></div>
-        </div>
-        <div class="field"><label for="s-email">Email (reçoit les notifications)</label><input id="s-email" type="email" value="${esc(g.email || '')}" placeholder="responsable@entreprise.fr" /></div>`;
+          <div id="s-resp-info">${defaultRespInfo(opts.find(r => r.id === g.id) || opts[0])}</div>
+        </div>`;
         })()}
         <div class="field">
           <label>Rendez-vous max / jour (valeur par défaut)</label>
@@ -1958,7 +1956,7 @@ function renderAdmin() {
   let body;
   if (section === 'reglages') {
     body = guide("Réglages généraux — ils s'appliquent à tous les jours", [
-      "Indiquez le <b>nom et l'email du responsable</b> : c'est lui qui reçoit un email à chaque nouvelle demande.",
+      "Choisissez le <b>responsable par défaut</b> : c'est lui qui reçoit un email à chaque nouvelle demande. Les fiches (nom, email…) se gèrent dans <b>Créneaux &amp; responsables</b>.",
       "Choisissez le <b>nombre maximum de rendez-vous par jour</b>. Une fois atteint, le jour s'affiche « Complet » pour les clients.",
       "Cliquez sur les <b>jours de la semaine toujours fermés</b> (ils passent en gris), puis cliquez sur <b>Enregistrer</b>.",
     ]) + `<div class="admin-cols">${panelResponsable}${panelJours}</div>`;
@@ -2259,7 +2257,7 @@ function saveAdminSettings() {
   // Le bloc « responsable » n'est envoyé que s'il a été modifié (les jours fermés restent enregistrables seuls)
   if (respDirty()) {
     const f = readSettingsForm();
-    if (!f) { showToast('error', 'Vérifiez le formulaire : civilité, prénom, nom, email valide et maximum entre 1 et 1000.'); return; }
+    if (!f) { showToast('error', 'Le maximum par jour doit être un nombre entre 1 et 1000.'); return; }
     Object.assign(state.adminSettings, f);
   } else delete state.adminSettings.general;
   saveSettings();
@@ -2767,34 +2765,45 @@ function goPage(key, p) {
   renderKeepingEdits();
 }
 function genOf(st) { return (st && st.general) || { id: null, civilite: '', prenom: '', nom: '', email: '' }; }
-function readSettingsForm() {
-  if (!document.getElementById('s-nom')) return null;
-  const sel = valOf('s-resp');
-  const general = { id: sel && sel !== 'new' ? Number(sel) : null, civilite: genOf(state.adminSettings).civilite || '',
-    prenom: valOf('s-prenom').trim(), nom: valOf('s-nom').trim(), email: valOf('s-email').trim().toLowerCase() };
-  const maxS = valOf('s-max').trim(), max = Number(maxS);
-  if (!general.nom || !general.prenom) return null;
-  if (!general.id && !general.civilite) return null;
-  if (general.email && !EMAIL_OK(general.email)) return null;
-  if (!/^\d+$/.test(maxS) || max < 1 || max > 1000) return null;
-  return { general, responsable_nom: `${general.prenom} ${general.nom}`.trim(), responsable_email: general.email, max_par_jour: max };
+// Réglages › Responsable & capacité : on CHOISIT seulement le responsable par défaut.
+// Sa fiche (civilité, prénom, nom, email) se modifie à un seul endroit : la liste « Responsables ».
+function defaultRespInfo(r) {
+  if (!r) return '';
+  return `<div class="def-resp-info">
+      <span>${ic('mail', 14)} Notifications envoyées à ${r.email ? `<b>${esc(r.email)}</b>` : '<b style="color:var(--danger)">aucun email : personne ne sera prévenu !</b>'}</span>
+      <a href="#" onclick="editRespFromSettings(${r.id});return false">${ic('edit', 13)} Modifier sa fiche</a>
+    </div>
+    <p class="hint" style="margin-top:6px">${ic('info', 14)}<span>C'est le responsable marqué de l'étoile ${ic('star', 12)} dans « Responsables ». Pour ajouter ou modifier une personne, passez par cette liste.</span></p>`;
 }
-// Choix du responsable par défaut dans Réglages : remplit les champs sans redessiner la page
+function editRespFromSettings(id) {
+  const r = (state.responsables || []).find(x => x.id === id); if (!r) return;
+  state.editResp = id; state.editRespCiv = r.civilite || '';
+  setAdminSection('creneaux');
+  setTimeout(() => document.querySelector('.resp-row.editing')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50);
+}
+function readSettingsForm() {
+  if (!document.getElementById('s-max')) return null;
+  const maxS = valOf('s-max').trim(), max = Number(maxS);
+  if (!/^\d+$/.test(maxS) || max < 1 || max > 1000) return null;
+  const out = { max_par_jour: max };
+  const r = (state.responsables || []).find(x => String(x.id) === valOf('s-resp'));
+  if (r) Object.assign(out, {
+    // fiche reprise telle quelle depuis la liste : on change seulement QUI est le responsable par défaut
+    general: { id: r.id, civilite: r.civilite || '', prenom: r.prenom || '', nom: r.nom || '', email: r.email || '' },
+    responsable_nom: [r.prenom, r.nom].filter(Boolean).join(' '), responsable_email: r.email || '',
+  });
+  return out;
+}
+// Choix dans la liste déroulante : met à jour le résumé sans redessiner la page
 function pickDefaultInSettings(val) {
-  const r = val === 'new' ? null : (state.responsables || []).find(x => String(x.id) === String(val));
-  const g = r ? { id: r.id, civilite: r.civilite || '', prenom: r.prenom || '', nom: r.nom || '', email: r.email || '' } : { id: null, civilite: '', prenom: '', nom: '', email: '' };
-  state.adminSettings.general = g;
-  for (const [id, v] of [['s-prenom', g.prenom], ['s-nom', g.nom], ['s-email', g.email]]) { const el = document.getElementById(id); if (el) el.value = v; }
-  document.querySelectorAll('[data-civ="gen"] button').forEach((b, i) => { const on = ['M', 'Mme'][i] === g.civilite; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
-  if (!r) document.getElementById('s-prenom')?.focus();
+  const r = (state.responsables || []).find(x => String(x.id) === String(val));
+  const box = document.getElementById('s-resp-info'); if (box) box.innerHTML = defaultRespInfo(r);
   updateFormButtons();
 }
 function respDirty() {
-  const sv = savedSettings(); if (!sv || !document.getElementById('s-nom')) return false;
-  const g = genOf(sv), cur = genOf(state.adminSettings);
-  return valOf('s-resp') !== (g.id ? String(g.id) : 'new') || valOf('s-prenom').trim() !== (g.prenom || '') || valOf('s-nom').trim() !== (g.nom || '')
-    || valOf('s-email').trim().toLowerCase() !== (g.email || '').toLowerCase() || valOf('s-max').trim() !== String(sv.max_par_jour)
-    || (cur.civilite || '') !== (g.civilite || '');
+  const sv = savedSettings(); if (!sv || !document.getElementById('s-max')) return false;
+  const g = genOf(sv);
+  return (document.getElementById('s-resp') && valOf('s-resp') !== String(g.id || '')) || valOf('s-max').trim() !== String(sv.max_par_jour);
 }
 function joursDirty() {
   const sv = savedSettings(); if (!sv || !state.adminSettings) return false;
@@ -2826,7 +2835,7 @@ function setBtn(el, enabled) { if (el) { el.disabled = !enabled; el.setAttribute
 function updateFormButtons() {
   if (state.view !== 'admin') return;
   // « Enregistrer » enregistre tout le formulaire : actif si SA partie a changé et que le tout est valide
-  const formOk = !document.getElementById('s-nom') || !respDirty() || !!readSettingsForm();
+  const formOk = !document.getElementById('s-max') || !respDirty() || !!readSettingsForm();
   setBtn(document.querySelector('.btn-save-settings[data-part="resp"]'), !state.settingsSaving && respDirty() && formOk);
   setBtn(document.querySelector('.btn-save-settings[data-part="jours"]'), !state.settingsSaving && joursDirty() && formOk);
   // Modification d'un responsable : « Enregistrer » actif seulement si quelque chose a changé (et reste valide)

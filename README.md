@@ -147,10 +147,11 @@ une, sinon le **responsable par défaut**.
 marquée d'une **étoile** ★ et du badge « Par défaut ». On le choisit de deux façons, toujours
 synchronisées :
 - dans *Créneaux & responsables*, en cliquant sur l'étoile d'un responsable actif ;
-- dans *Réglages généraux › Responsable & capacité*, avec la liste déroulante (ou « Nouveau
-  responsable… »). Les champs Civilité / Prénom / Nom / Email modifient directement sa fiche.
+- dans *Réglages généraux › Responsable & capacité*, avec la liste déroulante (un résumé indique
+  l'email qui reçoit les notifications, avec un lien « Modifier sa fiche »).
 
-Modifier sa fiche dans la liste met aussi à jour les Réglages, et inversement. Tant qu'il est le
+Les fiches (civilité, prénom, nom, email) se gèrent à **un seul endroit** : la liste *Responsables*
+(ajout, crayon, activation, suppression). Réglages ne fait que **choisir** le responsable par défaut. Tant qu'il est le
 responsable par défaut, il ne peut être **ni désactivé ni supprimé** (boutons grisés) : choisissez
 d'abord un autre responsable par défaut. **Si aucun email de responsable
 n'est renseigné, personne n'est prévenu des nouvelles demandes.**
