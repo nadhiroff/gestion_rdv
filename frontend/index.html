@@ -506,13 +506,18 @@
   /* Choix Monsieur / Madame (formule de politesse des emails) */
   /* Jours fériés (Congés › Bloquer une période) */
   .holidays { margin-top: 4px; }
-  .hol-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px dashed var(--line); }
+  .hol-row { display: grid; grid-template-columns: 46px minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px dashed var(--line); }
   .hol-row:first-of-type { border-top: none; }
-  .hol-main { display: flex; flex-direction: column; min-width: 0; }
-  .hol-main b { font-size: .86rem; }
-  .hol-main span { font-size: .78rem; color: var(--ink-soft); }
-  .hol-act { display: flex; align-items: center; gap: 6px; }
-  .hol-kind { font-size: .66rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: middle; margin-left: 4px; white-space: nowrap; }
+  .hol-date { width: 46px; text-align: center; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 5px 0 4px; line-height: 1.1; }
+  .hol-date b { display: block; font-size: 1.05rem; color: var(--ink); }
+  .hol-date small { display: block; font-size: .62rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); }
+  .hol-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .hol-main b { font-size: .88rem; line-height: 1.3; overflow-wrap: anywhere; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .hol-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: .76rem; color: var(--ink-soft); }
+  .hol-act { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+  .hol-act .btn-sm { white-space: nowrap; }
+  .hol-kind { font-size: .66rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
   .hol-kind.perso { background: #FFF3D1; color: #9A6A00; }
   .hol-add { border-top: 1px solid var(--line); padding-top: 12px; }
   .hol-add-title { font-size: .8rem; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
@@ -625,6 +630,10 @@
     .admin-nav-extra:not(.admin-nav-logout) { border-top: 1px solid var(--line) !important; border-radius: 0 !important; }
     .admin-nav-logout { color: var(--danger) !important; }
     .recap { padding: 12px; }
+    .pager { flex-wrap: nowrap; gap: 6px; }
+    .pager button { padding: 7px 10px; white-space: nowrap; }
+    .pager .pg-info { white-space: nowrap; }
+    .pager .pg-range { display: none; }
     .recap-row { flex-direction: column; gap: 2px; }
     .recap-row > b { text-align: left; }
   }
@@ -2272,16 +2281,20 @@ function renderHolidays() {
   const row = (x) => {
     const bloque = (state.blockedDates || []).some(b => x.d >= b.date_debut && x.d <= (b.date_fin || b.date_debut));
     const ferme = fermes.includes(weekdayOf(x.d));
-    const j0 = new Date(x.d + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-    const jour = j0.charAt(0).toUpperCase() + j0.slice(1); // « Vendredi 25 décembre 2026 »
+    const dt = new Date(x.d + 'T12:00:00');
+    const wd = dt.toLocaleDateString('fr-FR', { weekday: 'long' });
+    const jour = wd.charAt(0).toUpperCase() + wd.slice(1) + ' · ' + dt.getFullYear(); // le jour et le mois sont dans la pastille
+    const complet = dt.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const mois = dt.toLocaleDateString('fr-FR', { month: 'short' }).replace('.', '');
     const tag = x.auto ? '<span class="hol-kind" title="Recalculé automatiquement chaque année">Automatique</span>'
       : `<span class="hol-kind perso" title="${x.annuel ? 'Ajouté par vous, revient chaque année à la même date' : 'Ajouté par vous, pour cette date seulement'}">${x.annuel ? 'Chaque année' : 'Une fois'}</span>`;
     return `<div class="hol-row">
-        <div class="hol-main"><b>${esc(x.nom)} ${tag}</b><span>${jour}</span></div>
+        <div class="hol-date" title="${complet}" aria-hidden="true"><b>${dt.getDate()}</b><small>${esc(mois)}</small></div>
+        <div class="hol-main"><b>${esc(x.nom)}</b><span class="sr-only">${complet}</span><span class="hol-sub"><span style="white-space:nowrap">${jour}</span> ${tag}</span></div>
         <div class="hol-act">
-          ${bloque ? `<span class="hol-tag ok">${ic('check', 13)} Déjà bloqué</span>`
-            : ferme ? `<span class="hol-tag">Jour déjà fermé</span>`
-            : `<button class="btn btn-secondary btn-sm" onclick="prepHoliday('${x.d}', ${esc(JSON.stringify(x.nom))})">${ic('ban', 13)} Bloquer ce jour</button>`}
+          ${bloque ? `<span class="hol-tag ok">${ic('check', 13)} Bloqué</span>`
+            : ferme ? `<span class="hol-tag" title="Ce jour de la semaine est déjà fermé">Fermé</span>`
+            : `<button class="btn btn-secondary btn-sm" title="Bloquer ce jour" onclick="prepHoliday('${x.d}', ${esc(JSON.stringify(x.nom))})">${ic('ban', 13)} Bloquer</button>`}
           ${x.auto ? '' : `<button class="icon-btn del" title="Retirer ce jour férié de la liste" aria-label="Retirer ${esc(x.nom)}" onclick="deleteHoliday(${x.id})">${ic('trash', 15)}</button>`}
         </div>
       </div>`;
@@ -2289,7 +2302,7 @@ function renderHolidays() {
   return `<div class="recap holidays">
       <div class="recap-title">Prochains jours fériés au Bénin</div>
       ${items.map(row).join('')}${html}
-      <p class="hint" style="margin:8px 0 10px">${ic('info', 14)}<span>Rien n'est bloqué automatiquement : cliquez sur « Bloquer ce jour » pour fermer la journée. Les fêtes à date connue (Noël, 1ᵉʳ janvier, Pâques…) se recalculent seules chaque année.</span></p>
+      <p class="hint" style="margin:8px 0 10px">${ic('info', 14)}<span>Rien n'est bloqué automatiquement : cliquez sur « Bloquer » pour fermer la journée. Les fêtes à date connue (Noël, 1ᵉʳ janvier, Pâques…) se recalculent seules chaque année.</span></p>
       <div class="hol-add">
         <div class="hol-add-title">${ic('plus', 14)} Ajouter un jour férié</div>
         <div class="row2">
@@ -2917,7 +2930,7 @@ function pageSlice(key, list, focusIndex = -1) {
   const from = (p - 1) * per;
   const html = pages <= 1 ? '' : `<div class="pager" role="navigation" aria-label="Pages">
       <button type="button" onclick="goPage('${key}', ${p - 1})" ${p === 1 ? 'disabled' : ''} aria-label="Page précédente">‹ Précédent</button>
-      <span class="pg-info">Page <b>${p}</b> / ${pages} · ${from + 1}–${Math.min(from + per, list.length)} sur ${list.length}</span>
+      <span class="pg-info">Page <b>${p}</b> / ${pages}<span class="pg-range"> · ${from + 1}–${Math.min(from + per, list.length)} sur ${list.length}</span></span>
       <button type="button" onclick="goPage('${key}', ${p + 1})" ${p === pages ? 'disabled' : ''} aria-label="Page suivante">Suivant ›</button>
     </div>`;
   return { items: list.slice(from, from + per), html };
